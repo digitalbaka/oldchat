@@ -61,9 +61,27 @@ class UserMomentsActivity : AppCompatActivity() {
                     UserProfileActivity.start(this, authorId)
                 }
             },
-            onImage = { m, index ->
+            onImage = { m, index, isVideo ->
                 val ref = momentMediaRefs(m).getOrNull(index)
-                if (ref != null) ImageViewActivity.start(this, ref.chatId, ref.mediaId)
+                if (ref != null) {
+                    if (isVideo) {
+                        VideoDialog(
+                            host = this@UserMomentsActivity,
+                            chatId = ref.chatId,
+                            mediaId = ref.mediaId,
+                            title = "朋友圈视频",
+                            fileName = "",
+                            isAudio = false
+                        ).show()
+                    } else {
+                        ImageViewActivity.start(
+                            this@UserMomentsActivity,
+                            ref.chatId,
+                            ref.mediaId,
+                            allowVideoSniff = true
+                        )
+                    }
+                }
             },
             onLike = { m ->
                 lifecycleScope.launch {

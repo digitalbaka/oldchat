@@ -89,6 +89,59 @@
             android:scaleType="fitCenter"
             android:visibility="gone" />
 
+        <FrameLayout
+            android:id="@+id/fl_video"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:background="@drawable/bg_card"
+            android:padding="6dp"
+            android:visibility="gone">
+
+            <ImageView
+                android:id="@+id/iv_video_thumb"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:adjustViewBounds="true"
+                android:background="@drawable/bg_image_placeholder"
+                android:maxHeight="240dp"
+                android:maxWidth="380dp"
+                android:minHeight="120dp"
+                android:minWidth="200dp"
+                android:scaleType="fitCenter" />
+
+            <TextView
+                android:id="@+id/tv_video_play"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:background="@drawable/bg_system_bubble"
+                android:gravity="center"
+                android:paddingStart="14dp"
+                android:paddingTop="2dp"
+                android:paddingEnd="14dp"
+                android:paddingBottom="4dp"
+                android:text="▶"
+                android:textColor="@color/white"
+                android:textSize="26sp" />
+
+            <TextView
+                android:id="@+id/tv_video_badge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|start"
+                android:background="#AA000000"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:maxWidth="360dp"
+                android:paddingStart="8dp"
+                android:paddingTop="4dp"
+                android:paddingEnd="8dp"
+                android:paddingBottom="4dp"
+                android:textColor="@color/text_primary"
+                android:textSize="12sp" />
+        </FrameLayout>
+
         <TextView
             android:id="@+id/tv_file_card"
             android:layout_width="wrap_content"

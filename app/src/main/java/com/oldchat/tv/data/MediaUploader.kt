@@ -95,20 +95,6 @@ object MediaUploader {
     }
 
     fun mimeOf(file: File): String {
-        return when (file.extension.lowercase()) {
-            "jpg", "jpeg" -> "image/jpeg"
-            "png" -> "image/png"
-            "gif" -> "image/gif"
-            "webp" -> "image/webp"
-            "bmp" -> "image/bmp"
-            "m4a", "mp4", "aac" -> "audio/mp4"
-            "mp3" -> "audio/mpeg"
-            "amr" -> "audio/amr"
-            "wav" -> "audio/wav"
-            "pdf" -> "application/pdf"
-            "txt" -> "text/plain"
-            "zip" -> "application/zip"
-            else -> "application/octet-stream"
-        }
+        return MediaTypes.mimeFor(file.name)
     }
 }

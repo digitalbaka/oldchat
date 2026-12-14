@@ -177,7 +177,7 @@ a{color:#4fc3f7}
 </style></head><body>$inner</body></html>"""
     }
 
-    private fun loginPage(key: String, error: String?): String {
+    private fun loginPage(key: String, error: String?, username: String = ""): String {
         val err = if (error.isNullOrBlank()) "" else "<div class=\"err\">${esc(error)}</div>"
         return shell(
             "旧聊TV 扫码登录",
@@ -187,7 +187,7 @@ $err
 <form method="post" action="/login?k=${esc(key)}">
 <div class="card">
 <label for="username">账号 / 邮箱</label>
-<input id="username" name="username" autocomplete="username" required maxlength="128" placeholder="请输入账号">
+<input id="username" name="username" value="${esc(username)}" autocomplete="username" required maxlength="128" placeholder="请输入账号">
 <label for="password">密码</label>
 <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="128" placeholder="请输入密码">
 <button type="submit">提交并登录</button>
@@ -197,7 +197,7 @@ $err
         )
     }
 
-    private fun chatPage(key: String, title: String, error: String?): String {
+    private fun chatPage(key: String, title: String, error: String?, text: String = ""): String {
         val err = if (error.isNullOrBlank()) "" else "<div class=\"err\">${esc(error)}</div>"
         return shell(
             "旧聊TV 扫码输入",
@@ -207,7 +207,7 @@ $err
 <form method="post" action="/chat?k=${esc(key)}">
 <div class="card">
 <label for="text">输入内容</label>
-<textarea id="text" name="text" maxlength="2000" required autofocus placeholder="输入要发送到电视的文字…"></textarea>
+<textarea id="text" name="text" maxlength="2000" required autofocus placeholder="输入要发送到电视的文字…">${esc(text)}</textarea>
 <button type="submit">发送到电视</button>
 </div>
 </form>
@@ -247,14 +247,22 @@ $err
                     return QrBridge.html(Response.Status.BAD_REQUEST, QrBridge.errorPage("提交内容过长"))
                 }
                 val files = HashMap<String, String>()
+                val merged = HashMap(params)
                 try {
                     session.parseBody(files)
-                    files["postData"]?.let { body ->
-                        QrBridge.decodeForm(body).forEach { (k, v) -> params[k] = v }
-                    }
                 } catch (_: Exception) {
                     return QrBridge.html(Response.Status.BAD_REQUEST, QrBridge.errorPage("提交失败，请返回重试"))
                 }
+                // NanoHTTPD 的 parseBody() 在解析完 body 后才把表单字段写进 session.parameters，
+                // 之前拿到的快照只有 query 参数（k），所以这里必须重新合并一次，否则账号密码永远为空。
+                session.parameters.forEach { (name, values) ->
+                    values.firstOrNull()?.let { merged[name] = it }
+                }
+                files["postData"]?.let { body ->
+                    QrBridge.decodeForm(body).forEach { (name, value) -> merged[name] = value }
+                }
+                params.clear()
+                params.putAll(merged)
             }
 
             val key = params["k"].orEmpty()
@@ -267,7 +275,7 @@ $err
                         val username = params["username"].orEmpty().trim()
                         val password = params["password"].orEmpty()
                         if (username.isBlank() || password.isBlank()) {
-                            QrBridge.html(Response.Status.OK, QrBridge.loginPage(key, "请输入账号和密码"))
+                            QrBridge.html(Response.Status.OK, QrBridge.loginPage(key, "请输入账号和密码", username))
                         } else {
                             QrBridge.mainHandler.post {
                                 runCatching { target.onLogin(username.take(128), password.take(128)) }
@@ -282,9 +290,9 @@ $err
                     if (session.method == Method.POST) {
                         val text = params["text"].orEmpty().trim()
                         if (text.isBlank()) {
-                            QrBridge.html(Response.Status.OK, QrBridge.chatPage(key, target.chatTitle, "请输入文字"))
+                            QrBridge.html(Response.Status.OK, QrBridge.chatPage(key, target.chatTitle, "请输入文字", text))
                         } else if (text.length > 2000) {
-                            QrBridge.html(Response.Status.OK, QrBridge.chatPage(key, target.chatTitle, "最多输入 2000 字"))
+                            QrBridge.html(Response.Status.OK, QrBridge.chatPage(key, target.chatTitle, "最多输入 2000 字", text))
                         } else {
                             QrBridge.mainHandler.post {
                                 runCatching { target.onText(text) }

@@ -7,6 +7,9 @@ import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import com.oldchat.tv.R
+import com.oldchat.tv.data.MediaKind
+import com.oldchat.tv.data.MediaTypes
+import com.oldchat.tv.data.VideoInfo
 import com.oldchat.tv.data.avatarMediaId
 import com.oldchat.tv.data.avatarUrl
 import com.oldchat.tv.data.cardInfoOf
@@ -14,7 +17,8 @@ import com.oldchat.tv.data.displayName
 import com.oldchat.tv.data.fileInfoOf
 import com.oldchat.tv.data.miniAppInfoOf
 import com.oldchat.tv.data.parseMessageBody
-import com.oldchat.tv.data.redPacketText
+import com.oldchat.tv.data.redPacketInfoOf
+import com.oldchat.tv.data.videoInfoOf
 import com.oldchat.tv.data.voiceDuration
 import com.oldchat.tv.databinding.ItemMessageLeftBinding
 import com.oldchat.tv.databinding.ItemMessageRightBinding
@@ -167,6 +171,7 @@ class MessageAdapter(
         v.tvQuote.visibility = View.GONE
         v.tvText.visibility = View.GONE
         v.ivImage.visibility = View.GONE
+        v.flVideo.visibility = View.GONE
         v.tvFileCard.visibility = View.GONE
         v.llVoiceCard.visibility = View.GONE
         v.llRedPacket.visibility = View.GONE
@@ -183,6 +188,11 @@ class MessageAdapter(
 
         when (m.optInt("type", 1)) {
             1 -> {
+                val video = videoInfoOf(m)
+                if (video != null) {
+                    bindVideo(v, video)
+                    return
+                }
                 val parsed = parseMessageBody(1, m.optString("body"))
                 v.tvText.visibility = View.VISIBLE
                 v.tvText.text = parsed.text.ifBlank { " " }
@@ -210,17 +220,40 @@ class MessageAdapter(
             }
             4 -> {
                 val info = fileInfoOf(m)
+                val kind = MediaTypes.kindOf(info.name, info.mime)
+                if (kind == MediaKind.VIDEO && info.mediaId > 0) {
+                    val video = videoInfoOf(m)
+                    if (video != null) {
+                        bindVideo(v, video)
+                        return
+                    }
+                }
                 v.tvFileCard.visibility = View.VISIBLE
                 val expired = info.expiresAt > 0 && System.currentTimeMillis() > info.expiresAt
                 v.tvFileCard.text = buildString {
-                    append("文件：").append(info.name)
+                    append(
+                        when (kind) {
+                            MediaKind.VIDEO -> "▶ 视频  "
+                            MediaKind.AUDIO -> "♪ 音频  "
+                            MediaKind.IMAGE -> "图片  "
+                            else -> "文件  "
+                        }
+                    ).append(info.name)
                     if (info.size > 0) append("\n").append(formatSize(info.size))
+                    append(
+                        when (kind) {
+                            MediaKind.VIDEO, MediaKind.AUDIO -> " · 确认键播放"
+                            MediaKind.IMAGE -> " · 确认键查看"
+                            else -> " · 确认键打开"
+                        }
+                    )
                     if (expired) append("\n已过期")
                 }
             }
             5 -> {
+                val packet = redPacketInfoOf(m)
                 v.llRedPacket.visibility = View.VISIBLE
-                v.tvRedPacket.text = redPacketText(m).ifBlank { "点击查看红包" }
+                v.tvRedPacket.text = packet.detailText().ifBlank { "该红包仅作展示" }
             }
             7 -> {
                 val card = cardInfoOf(m.optString("body"))
@@ -235,10 +268,37 @@ class MessageAdapter(
                 v.tvMiniappSub.text = (mini?.desc.orEmpty().ifBlank { mini?.appId.orEmpty() }) + "（仅展示）"
             }
             else -> {
+                val video = videoInfoOf(m)
+                if (video != null) {
+                    bindVideo(v, video)
+                    return
+                }
                 v.tvText.visibility = View.VISIBLE
                 v.tvText.text = m.optString("body")
             }
         }
+    }
+
+    private fun bindVideo(v: MsgViews, info: VideoInfo) {
+        v.flVideo.visibility = View.VISIBLE
+        v.tvVideoPlay.visibility = View.VISIBLE
+        if (info.thumbMediaId > 0) {
+            v.ivVideoThumb.loadOcMedia(chatId, info.thumbMediaId, "thumb")
+        } else {
+            v.ivVideoThumb.setImageResource(R.drawable.bg_image_placeholder)
+        }
+        val duration = if (info.durationSeconds > 0) clock(info.durationSeconds) else ""
+        v.tvVideoBadge.text = buildString {
+            append(info.displayName)
+            if (duration.isNotBlank()) append("  ").append(duration)
+            if (info.size > 0) append("  ").append(formatSize(info.size))
+        }
+    }
+
+    private fun clock(seconds: Int): String {
+        val s = seconds.coerceAtLeast(0)
+        return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s % 3600) / 60, s % 60)
+        else "%02d:%02d".format(s / 60, s % 60)
     }
 
     private class MsgViews(root: View) {
@@ -248,6 +308,10 @@ class MessageAdapter(
         val tvQuote: TextView = root.findViewById(R.id.tv_quote)
         val tvText: TextView = root.findViewById(R.id.tv_text)
         val ivImage: ImageView = root.findViewById(R.id.iv_image)
+        val flVideo: View = root.findViewById(R.id.fl_video)
+        val ivVideoThumb: ImageView = root.findViewById(R.id.iv_video_thumb)
+        val tvVideoPlay: TextView = root.findViewById(R.id.tv_video_play)
+        val tvVideoBadge: TextView = root.findViewById(R.id.tv_video_badge)
         val tvFileCard: TextView = root.findViewById(R.id.tv_file_card)
         val llVoiceCard: View = root.findViewById(R.id.ll_voice_card)
         val tvVoice: TextView = root.findViewById(R.id.tv_voice)

@@ -1,5 +1,8 @@
 package com.oldchat.tv.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
@@ -21,6 +24,8 @@ import com.oldchat.tv.data.MomentsRepo
 import com.oldchat.tv.data.Session
 import com.oldchat.tv.data.SyncBus
 import com.oldchat.tv.data.SyncEngine
+import com.oldchat.tv.data.UpdateChecker
+import com.oldchat.tv.data.UpdateInfo
 import com.oldchat.tv.data.avatarMediaId
 import com.oldchat.tv.data.avatarUrl
 import com.oldchat.tv.data.displayName
@@ -85,6 +90,7 @@ class MainActivity : AppCompatActivity() {
             refreshFriends(false)
             refreshMe()
         }
+        autoCheckUpdate()
     }
 
     // ---------------- 导航 ----------------
@@ -476,9 +482,27 @@ class MainActivity : AppCompatActivity() {
                 val uid = author.userId()
                 if (uid > 0) UserMomentsActivity.start(this, uid, author.displayName())
             },
-            onImage = { m, index ->
+            onImage = { m, index, isVideo ->
                 val ref = momentMediaRefs(m).getOrNull(index)
-                if (ref != null) ImageViewActivity.start(this, ref.chatId, ref.mediaId)
+                if (ref != null) {
+                    if (isVideo) {
+                        VideoDialog(
+                            host = this@MainActivity,
+                            chatId = ref.chatId,
+                            mediaId = ref.mediaId,
+                            title = "朋友圈视频",
+                            fileName = "",
+                            isAudio = false
+                        ).show()
+                    } else {
+                        ImageViewActivity.start(
+                            this@MainActivity,
+                            ref.chatId,
+                            ref.mediaId,
+                            allowVideoSniff = true
+                        )
+                    }
+                }
             },
             onLike = { m ->
                 lifecycleScope.launch {
@@ -616,6 +640,7 @@ class MainActivity : AppCompatActivity() {
                 loadMeCache()
             }
         }
+        b.btnCheckUpdate.setOnClickListener { checkUpdateManually() }
         b.btnAbout.setOnClickListener {
             AlertDialog.Builder(this)
                 .setTitle("关于旧聊TV")
@@ -639,6 +664,61 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    // ---------------- 更新检查 ----------------
+
+    private fun autoCheckUpdate() {
+        lifecycleScope.launch {
+            val info = runCatching { UpdateChecker.check(false) }.getOrNull() ?: return@launch
+            if (info.hasUpdate) showUpdateDialog(info)
+        }
+    }
+
+    private fun checkUpdateManually() {
+        b.btnCheckUpdate.isEnabled = false
+        b.btnCheckUpdate.text = "检查中…"
+        lifecycleScope.launch {
+            val info = runCatching { UpdateChecker.check(true) }.getOrNull()
+            b.btnCheckUpdate.isEnabled = true
+            b.btnCheckUpdate.text = "检查更新"
+            if (info == null) {
+                toast("检查更新失败，请检查网络后重试")
+                return@launch
+            }
+            if (info.hasUpdate) {
+                showUpdateDialog(info)
+            } else {
+                val latest = info.latestName.ifBlank { info.latestCode.toString() }
+                toast("当前 v${BuildConfig.VERSION_NAME} 已是最新版本（服务端 $latest）")
+            }
+        }
+    }
+
+    private fun showUpdateDialog(info: UpdateInfo) {
+        val size = if (info.fileSize > 0) formatSize(info.fileSize) else "未知大小"
+        val message = buildString {
+            append("最新版本：v").append(info.latestName.ifBlank { info.latestCode.toString() }).append("\n")
+            append("安装包大小：").append(size).append("\n")
+            if (info.changelog.isNotBlank()) append("\n").append(info.changelog.trim()).append("\n")
+            append("\n电视端不自动下载安装，可复制链接后在其它设备下载，再通过 U 盘/ADB 安装。")
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle(if (info.force) "发现新版本（强制更新）" else "发现新版本")
+            .setMessage(message)
+            .setPositiveButton("复制下载链接") { _, _ -> copyUpdateUrl(info) }
+        if (!info.force) builder.setNegativeButton("稍后", null)
+        builder.setCancelable(!info.force).show()
+    }
+
+    private fun copyUpdateUrl(info: UpdateInfo) {
+        if (info.downloadUrl.isBlank()) {
+            toast("服务端未返回下载地址")
+            return
+        }
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("update", info.downloadUrl))
+        toast("下载链接已复制")
     }
 
     private fun loadMeCache() {

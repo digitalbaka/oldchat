@@ -7,9 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.MediaPlayer
 import android.media.MediaRecorder
-import android.net.Uri
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -20,26 +18,29 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.oldchat.tv.R
 import com.oldchat.tv.data.ApiException
 import com.oldchat.tv.data.ChatRepo
 import com.oldchat.tv.data.Db
-import com.oldchat.tv.data.MediaRepo
+import com.oldchat.tv.data.MediaKind
+import com.oldchat.tv.data.MediaTypes
 import com.oldchat.tv.data.MediaUploader
 import com.oldchat.tv.data.Session
 import com.oldchat.tv.data.SyncBus
+import com.oldchat.tv.data.VideoInfo
 import com.oldchat.tv.data.avatarMediaId
 import com.oldchat.tv.data.avatarUrl
 import com.oldchat.tv.data.cardInfoOf
 import com.oldchat.tv.data.displayName
 import com.oldchat.tv.data.fileInfoOf
+import com.oldchat.tv.data.mediaRefOf
 import com.oldchat.tv.data.messagePreview
 import com.oldchat.tv.data.miniAppInfoOf
 import com.oldchat.tv.data.parseMessageBody
-import com.oldchat.tv.data.redPacketText
+import com.oldchat.tv.data.redPacketInfoOf
+import com.oldchat.tv.data.videoInfoOf
 import com.oldchat.tv.data.voiceDuration
 import com.oldchat.tv.databinding.ActivityChatBinding
 import com.oldchat.tv.databinding.DialogQrBinding
@@ -75,7 +76,6 @@ class ChatActivity : AppCompatActivity() {
     private var loadingOlder = false
     private var onlineFetched = false
     private var syncJob: Job? = null
-    private var mediaPlayer: MediaPlayer? = null
     private var recorder: MediaRecorder? = null
     private var recordFile: File? = null
     private var recordStartAt = 0L
@@ -204,8 +204,6 @@ class ChatActivity : AppCompatActivity() {
         closeQrDialog()
         QrBridge.stopAll()
         cancelRecording(true)
-        mediaPlayer?.release()
-        mediaPlayer = null
         super.onDestroy()
     }
 
@@ -490,15 +488,14 @@ class ChatActivity : AppCompatActivity() {
         when (message.optInt("type", 1)) {
             2 -> ImageViewActivity.start(this, chatId, message.optLong("media_id", 0))
             3 -> playVoice(message)
-            4 -> showMessageActions(message)
-            5 -> AlertDialog.Builder(this)
-                .setTitle("红包")
-                .setMessage(redPacketText(message).ifBlank { "该红包仅作展示，暂不支持领取" })
-                .setPositiveButton("知道了", null)
-                .show()
+            4 -> openFileMessage(message)
+            5 -> showRedPacket(message)
             7 -> openCard(message)
             8 -> showMiniAppInfo(message)
-            else -> showMessageActions(message)
+            else -> {
+                val video = videoInfoOf(message)
+                if (video != null) playVideo(video) else showMessageActions(message)
+            }
         }
     }
 
@@ -506,50 +503,59 @@ class ChatActivity : AppCompatActivity() {
         if (message.optBoolean("deleted", false)) return
         val type = message.optInt("type", 1)
         val mine = message.optLong("sender_id", 0) == myUserId
+        val video = if (type == 1 || type == 4) videoInfoOf(message) else null
+        val fileKind = if (type == 4) {
+            val info = fileInfoOf(message)
+            MediaTypes.kindOf(info.name, info.mime)
+        } else {
+            MediaKind.OTHER
+        }
         val items = mutableListOf<String>()
-        when (type) {
-            1 -> {
+        when {
+            video != null -> {
+                items.add("播放视频")
+                items.add("引用")
+            }
+            type == 1 -> {
                 items.add("复制文本")
                 items.add("引用")
-                if (mine) {
-                    items.add("编辑")
-                    items.add("撤回")
-                }
+                if (mine) items.add("编辑")
             }
-            2 -> {
+            type == 2 -> {
                 items.add("查看大图")
                 items.add("引用")
             }
-            3 -> {
+            type == 3 -> {
                 items.add("播放语音")
                 items.add("引用")
             }
-            4 -> {
-                items.add("下载并打开")
+            type == 4 -> {
+                items.add(
+                    when (fileKind) {
+                        MediaKind.VIDEO -> "播放视频"
+                        MediaKind.AUDIO -> "播放音频"
+                        MediaKind.IMAGE -> "查看图片"
+                        else -> "打开文件"
+                    }
+                )
                 items.add("引用")
             }
-            5 -> items.add("查看红包")
-            7 -> items.add("查看名片")
-            8 -> items.add("查看小程序信息")
+            type == 5 -> items.add("查看红包")
+            type == 7 -> items.add("查看名片")
+            type == 8 -> items.add("查看小程序信息")
             else -> items.add("引用")
         }
+        if (mine && !(type == 1 && video == null)) items.add("撤回")
         if (!mine && message.optLong("sender_id", 0) > 0) items.add("查看发送者资料")
-        if (mine && type != 1) items.add("撤回")
-        if (mine && type == 1) {
-            // 已在上方添加
-        }
         showActions("消息操作", items) { which ->
             when (items[which]) {
                 "复制文本" -> copyText(parseMessageBody(1, message.optString("body")).text)
                 "引用" -> setQuote(message)
                 "查看大图" -> ImageViewActivity.start(this, chatId, message.optLong("media_id", 0))
                 "播放语音" -> playVoice(message)
-                "下载并打开" -> downloadAndOpen(message)
-                "查看红包" -> AlertDialog.Builder(this)
-                    .setTitle("红包")
-                    .setMessage(redPacketText(message).ifBlank { "该红包仅作展示，暂不支持领取" })
-                    .setPositiveButton("知道了", null)
-                    .show()
+                "播放视频" -> if (video != null) playVideo(video) else openFileMessage(message)
+                "播放音频", "查看图片", "打开文件" -> openFileMessage(message)
+                "查看红包" -> showRedPacket(message)
                 "查看名片" -> openCard(message)
                 "查看小程序信息" -> showMiniAppInfo(message)
                 "查看发送者资料" -> UserProfileActivity.start(this, message.optLong("sender_id", 0))
@@ -610,67 +616,100 @@ class ChatActivity : AppCompatActivity() {
         }
     }
 
+    /** 语音：body 内可能是 {"duration":..}，媒体引用也可能藏在 body 里，统一用 mediaRefOf 解析。 */
     private fun playVoice(message: JSONObject) {
-        val mediaId = message.optLong("media_id", 0)
-        if (mediaId <= 0) {
-            toast("语音不可用")
+        val ref = mediaRefOf(message, chatId)
+        if (ref == null || ref.mediaId <= 0) {
+            toast("语音不可用（缺少媒体 ID）")
             return
         }
-        lifecycleScope.launch {
-            val pd = ProgressDialog.show(this@ChatActivity, null, "加载语音…", true, false)
-            val file = withContext(Dispatchers.IO) { MediaRepo.file(chatId, mediaId, "orig") }
-            pd.dismiss()
-            if (file == null) {
-                toast("语音已过期或下载失败")
-                return@launch
-            }
-            try {
-                mediaPlayer?.release()
-                mediaPlayer = MediaPlayer().apply {
-                    setDataSource(file.absolutePath)
-                    setOnCompletionListener { mp -> mp.release(); if (mediaPlayer === mp) mediaPlayer = null }
-                    setOnPreparedListener { it.start() }
-                    prepareAsync()
-                }
-                toast("正在播放语音（${voiceDuration(message)}秒）")
-            } catch (_: Exception) {
-                toast("无法播放语音")
-            }
-        }
+        val duration = voiceDuration(message)
+        VideoDialog(
+            host = this,
+            chatId = chatId,
+            mediaId = ref.mediaId,
+            title = if (duration > 0) "语音 ${formatDuration(duration)}" else "语音",
+            fileName = "",
+            isAudio = true
+        ).show()
     }
 
-    private fun downloadAndOpen(message: JSONObject) {
-        val mediaId = message.optLong("media_id", 0)
-        if (mediaId <= 0) {
-            toast("文件不可用")
+    private fun playVideo(video: VideoInfo) {
+        if (!video.playable) {
+            toast("视频缺少媒体 ID，无法播放")
             return
         }
+        VideoDialog(
+            host = this,
+            chatId = chatId,
+            mediaId = video.mediaId,
+            title = video.displayName,
+            fileName = video.fileName,
+            isAudio = false,
+            durationHintMs = video.durationMs
+        ).show()
+    }
+
+    /**
+     * 文件消息统一走内置查看路径：视频/音频 → 播放器，图片 → 看图，其他格式给出明确提示。
+     * 不再调用系统 ACTION_VIEW，避免落到浏览器或下载器。
+     */
+    private fun openFileMessage(message: JSONObject) {
+        val ref = mediaRefOf(message, chatId)
+        val mediaId = ref?.mediaId ?: 0
         val info = fileInfoOf(message)
-        lifecycleScope.launch {
-            val pd = ProgressDialog.show(this@ChatActivity, null, "下载文件…", true, false)
-            val file = withContext(Dispatchers.IO) { MediaRepo.file(chatId, mediaId, "orig") }
-            pd.dismiss()
-            if (file == null) {
-                toast("文件已过期或下载失败")
-                return@launch
-            }
-            val mime = mimeForName(info.name)
-            try {
-                val uri = FileProvider.getUriForFile(this@ChatActivity, "$packageName.fileprovider", file)
-                val intent = Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(uri, mime)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                startActivity(intent)
-            } catch (_: Exception) {
-                toast("文件已缓存：${file.absolutePath}")
-            }
+        if (mediaId <= 0) {
+            toast("文件缺少媒体 ID，无法打开")
+            return
+        }
+        when (MediaTypes.kindOf(info.name, info.mime)) {
+            MediaKind.VIDEO -> VideoDialog(
+                host = this,
+                chatId = chatId,
+                mediaId = mediaId,
+                title = info.name,
+                fileName = info.name,
+                isAudio = false
+            ).show()
+            MediaKind.AUDIO -> VideoDialog(
+                host = this,
+                chatId = chatId,
+                mediaId = mediaId,
+                title = info.name,
+                fileName = info.name,
+                isAudio = true
+            ).show()
+            MediaKind.IMAGE -> ImageViewActivity.start(this, chatId, mediaId, info.name)
+            MediaKind.OTHER -> showUnsupportedFile(info)
         }
     }
 
-    private fun mimeForName(name: String): String {
-        val ext = name.substringAfterLast('.', "").lowercase()
-        return android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-            ?: "application/octet-stream"
+    private fun showUnsupportedFile(info: com.oldchat.tv.data.FileInfo) {
+        val ext = MediaTypes.extensionOf(info.name).ifBlank { "未知" }
+        val size = if (info.size > 0) formatSize(info.size) else "未知大小"
+        AlertDialog.Builder(this)
+            .setTitle("无法内置打开")
+            .setMessage(
+                "文件：${info.name}\n格式：$ext\n大小：$size\n\n" +
+                    "电视版只内置了视频、音频、图片查看器，该格式不在可预览范围内，" +
+                    "不会打开浏览器或系统下载器。"
+            )
+            .setPositiveButton("知道了", null)
+            .show()
+    }
+
+    /** 红包仅只读展示：开放接口没有领取能力，这里不提供任何领取按钮。 */
+    private fun showRedPacket(message: JSONObject) {
+        val packet = redPacketInfoOf(message)
+        val text = buildString {
+            append(packet.detailText().ifBlank { "该红包消息没有可展示的文本内容" })
+            append("\n\n官方开放接口未提供红包领取能力，此处仅展示消息内容。")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("红包（只读）")
+            .setMessage(text)
+            .setPositiveButton("知道了", null)
+            .show()
     }
 
     private fun openCard(message: JSONObject) {

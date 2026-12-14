@@ -31,12 +31,27 @@ fun JSONObject.displayName(): String {
 /** 宽松解析 JSON 对象：只有以 { 开头才尝试，失败返回 null。 */
 fun jsonObjectOrNull(raw: String?): JSONObject? {
     val text = raw?.trim().orEmpty()
-    if (!text.startsWith("{") || text.length < 2) return null
-    return try {
-        JSONObject(text)
-    } catch (_: Exception) {
-        null
+    if (text.isEmpty()) return null
+    if (text.startsWith("{")) {
+        return try {
+            JSONObject(text)
+        } catch (_: Exception) {
+            null
+        }
     }
+    // 个别服务端会把 JSON 再序列化成字符串，body 以引号开头
+    if (text.startsWith("\"")) {
+        return try {
+            when (val value = org.json.JSONTokener(text).nextValue()) {
+                is JSONObject -> value
+                is String -> jsonObjectOrNull(value)
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+    return null
 }
 
 data class QuoteInfo(val id: String, val text: String, val userId: Long, val senderName: String)
@@ -94,7 +109,7 @@ fun messagePreview(m: JSONObject): String {
         6 -> m.optString("body")
         7 -> "[名片] " + (cardInfoOf(m.optString("body"))?.name ?: "")
         8 -> "[小程序] " + (miniAppInfoOf(m.optString("body"))?.title ?: "")
-        else -> m.optString("body")
+        else -> videoInfoOf(m)?.let { "[视频] " + it.displayName } ?: m.optString("body")
     }
     return p.replace('\n', ' ').trim().ifBlank { "[消息]" }.take(60)
 }
@@ -345,7 +360,9 @@ fun videoInfoOf(msg: JSONObject): VideoInfo? {
     var o = jsonObjectOrNull(msg.optString("body"))
     var depth = 0
     while (o != null && depth < 3) {
-        val v = o.optJSONObject("video") ?: o.optJSONObject("video_info")
+        val v = o.optJSONObject("video")
+            ?: jsonObjectOrNull(o.optString("video"))
+            ?: o.optJSONObject("video_info")
         if (v != null) {
             val info = videoFrom(v, o, msg)
             if (info != null) return info
@@ -475,7 +492,7 @@ fun momentVideoIndexes(moment: JSONObject): Set<Int> {
     fun collect(arr: JSONArray?, value: Long) {
         if (arr == null) return
         for (i in 0 until arr.length()) {
-            if (arr.optLong(i, -1) == value) out.add(i)
+            if (arr.optLong(i, -1L) == value) out.add(i)
         }
     }
     val videoIds = moment.optJSONArray("video_media_ids") ?: moment.optJSONArray("media_video_ids")

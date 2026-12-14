@@ -1,31 +1,40 @@
 package com.oldchat.tv.ui
 
+import android.graphics.Color
 import android.graphics.Typeface
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
 import com.oldchat.tv.R
+import com.oldchat.tv.data.MediaKind
+import com.oldchat.tv.data.MediaRepo
+import com.oldchat.tv.data.MediaTypes
 import com.oldchat.tv.data.avatarMediaId
 import com.oldchat.tv.data.avatarUrl
 import com.oldchat.tv.data.displayName
+import com.oldchat.tv.data.momentVideoIndexes
 import com.oldchat.tv.data.parseOcMedia
 import com.oldchat.tv.data.userId
 import com.oldchat.tv.data.visibilityText
 import com.oldchat.tv.databinding.ItemMomentBinding
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
 class MomentAdapter(
     private val myUserId: Long,
     private val onAuthor: (JSONObject) -> Unit,
-    private val onImage: (JSONObject, Int) -> Unit,
+    private val onImage: (JSONObject, Int, Boolean) -> Unit,
     private val onLike: (JSONObject) -> Unit,
     private val onComment: (JSONObject) -> Unit,
     private val onDelete: (JSONObject) -> Unit,
@@ -140,23 +149,53 @@ class MomentAdapter(
                 return
             }
             b.gridImages.visibility = View.VISIBLE
+            val videoHints = momentVideoIndexes(m)
             val size = ctx.dp(148)
             refs.take(9).forEachIndexed { index, ref ->
-                val iv = ImageView(ctx).apply {
+                val frame = FrameLayout(ctx).apply {
                     layoutParams = GridLayout.LayoutParams().apply {
                         width = size
                         height = size
                         setMargins(ctx.dp(3), ctx.dp(3), ctx.dp(3), ctx.dp(3))
                     }
+                }
+                val iv = ImageView(ctx).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
                     scaleType = ImageView.ScaleType.CENTER_CROP
                     setBackgroundResource(R.drawable.bg_image_placeholder)
                     isFocusable = true
                     isClickable = true
                     focusScale(1.05f)
                 }
+                val play = TextView(ctx).apply {
+                    text = "▶"
+                    textSize = 22f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.WHITE)
+                    setBackgroundColor(0x66000000)
+                    layoutParams = FrameLayout.LayoutParams(ctx.dp(44), ctx.dp(44), Gravity.CENTER)
+                    isFocusable = false
+                    isClickable = false
+                    visibility = if (videoHints.contains(index)) View.VISIBLE else View.GONE
+                }
+                frame.addView(iv)
+                frame.addView(play)
                 iv.loadOcMedia(ref.first, ref.second, ref.third)
-                iv.setOnClickListener { onImage(m, index) }
-                b.gridImages.addView(iv)
+                iv.setOnClickListener { onImage(m, index, play.visibility == View.VISIBLE) }
+                // 朋友圈协议没有媒体类型字段：只有服务端显式标注或缩略图本身是视频容器时才打 ▶
+                if (!videoHints.contains(index)) {
+                    val owner = ctx.findActivity() as? LifecycleOwner
+                    owner?.lifecycleScope?.launch {
+                        val file = runCatching { MediaRepo.file(ref.first, ref.second, ref.third) }.getOrNull()
+                        if (file != null && MediaTypes.kindOfFile(file) == MediaKind.VIDEO) {
+                            play.visibility = View.VISIBLE
+                        }
+                    }
+                }
+                b.gridImages.addView(frame)
             }
         }
 

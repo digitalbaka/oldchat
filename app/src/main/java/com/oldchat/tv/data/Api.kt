@@ -152,7 +152,7 @@ object Api {
             .put("model", "OldChatTV")
             .put("device_model", "OldChatTV")
             .put("os_version", android.os.Build.VERSION.RELEASE ?: "")
-            .put("client_version", "0.1.0")
+            .put("client_version", "0.2.0")
         return callAnon("auth.login", p)
     }
 
