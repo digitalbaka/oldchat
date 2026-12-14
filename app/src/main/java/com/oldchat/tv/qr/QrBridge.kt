@@ -177,8 +177,9 @@ a{color:#4fc3f7}
 </style></head><body>$inner</body></html>"""
     }
 
-    private fun loginPage(key: String, error: String?): String {
+    private fun loginPage(key: String, error: String?, username: String = ""): String {
         val err = if (error.isNullOrBlank()) "" else "<div class=\"err\">${esc(error)}</div>"
+        val userValue = if (username.isBlank()) "" else " value=\"${esc(username)}\""
         return shell(
             "旧聊TV 扫码登录",
             """<h1>旧聊TV 登录</h1>
@@ -187,7 +188,7 @@ $err
 <form method="post" action="/login?k=${esc(key)}">
 <div class="card">
 <label for="username">账号 / 邮箱</label>
-<input id="username" name="username" autocomplete="username" required maxlength="128" placeholder="请输入账号">
+<input id="username" name="username" autocomplete="username" required maxlength="128" placeholder="请输入账号"$userValue>
 <label for="password">密码</label>
 <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="128" placeholder="请输入密码">
 <button type="submit">提交并登录</button>
@@ -249,6 +250,11 @@ $err
                 val files = HashMap<String, String>()
                 try {
                     session.parseBody(files)
+                    // application/x-www-form-urlencoded 的字段是在 parseBody 时才写入
+                    // session.parameters 的，必须在之后重新拷贝一次，否则 username/password 恒为空。
+                    session.parameters.forEach { (k, values) ->
+                        values.firstOrNull()?.let { params[k] = it }
+                    }
                     files["postData"]?.let { body ->
                         QrBridge.decodeForm(body).forEach { (k, v) -> params[k] = v }
                     }
@@ -267,7 +273,7 @@ $err
                         val username = params["username"].orEmpty().trim()
                         val password = params["password"].orEmpty()
                         if (username.isBlank() || password.isBlank()) {
-                            QrBridge.html(Response.Status.OK, QrBridge.loginPage(key, "请输入账号和密码"))
+                            QrBridge.html(Response.Status.OK, QrBridge.loginPage(key, "请输入账号和密码", username))
                         } else {
                             QrBridge.mainHandler.post {
                                 runCatching { target.onLogin(username.take(128), password.take(128)) }

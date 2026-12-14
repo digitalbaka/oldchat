@@ -36,10 +36,11 @@ import com.oldchat.tv.data.avatarUrl
 import com.oldchat.tv.data.cardInfoOf
 import com.oldchat.tv.data.displayName
 import com.oldchat.tv.data.fileInfoOf
+import com.oldchat.tv.data.mediaRefOf
+import com.oldchat.tv.data.messageIsVideo
 import com.oldchat.tv.data.messagePreview
 import com.oldchat.tv.data.miniAppInfoOf
 import com.oldchat.tv.data.parseMessageBody
-import com.oldchat.tv.data.redPacketText
 import com.oldchat.tv.data.voiceDuration
 import com.oldchat.tv.databinding.ActivityChatBinding
 import com.oldchat.tv.databinding.DialogQrBinding
@@ -488,18 +489,41 @@ class ChatActivity : AppCompatActivity() {
     private fun handleMessageClick(message: JSONObject) {
         if (message.optBoolean("deleted", false)) return
         when (message.optInt("type", 1)) {
-            2 -> ImageViewActivity.start(this, chatId, message.optLong("media_id", 0))
+            2 -> {
+                if (messageIsVideo(message)) {
+                    playVideo(message)
+                } else {
+                    ImageViewActivity.start(
+                        this,
+                        chatId,
+                        mediaRefOf(message, chatId)?.mediaId ?: 0
+                    )
+                }
+            }
             3 -> playVoice(message)
-            4 -> showMessageActions(message)
-            5 -> AlertDialog.Builder(this)
-                .setTitle("红包")
-                .setMessage(redPacketText(message).ifBlank { "该红包仅作展示，暂不支持领取" })
-                .setPositiveButton("知道了", null)
-                .show()
+            4 -> {
+                if (messageIsVideo(message)) playVideo(message) else showMessageActions(message)
+            }
+            5 -> showRedPacket(message)
             7 -> openCard(message)
             8 -> showMiniAppInfo(message)
             else -> showMessageActions(message)
         }
+    }
+
+    private fun showRedPacket(message: JSONObject) {
+        val senderId = message.optLong("sender_id", 0)
+        val name = if (senderId == myUserId) "我" else users[senderId]?.displayName().orEmpty()
+        RedPacketDialog.show(this, message, name)
+    }
+
+    private fun playVideo(message: JSONObject) {
+        val ref = mediaRefOf(message, chatId) ?: run {
+            toast("视频不可用")
+            return
+        }
+        val info = fileInfoOf(message)
+        VideoPlayer.playMedia(this, ref.chatId, ref.mediaId, info.name.ifBlank { "视频" })
     }
 
     private fun showMessageActions(message: JSONObject) {
@@ -517,7 +541,7 @@ class ChatActivity : AppCompatActivity() {
                 }
             }
             2 -> {
-                items.add("查看大图")
+                if (messageIsVideo(message)) items.add("播放视频") else items.add("查看大图")
                 items.add("引用")
             }
             3 -> {
@@ -525,6 +549,7 @@ class ChatActivity : AppCompatActivity() {
                 items.add("引用")
             }
             4 -> {
+                if (messageIsVideo(message)) items.add("播放视频")
                 items.add("下载并打开")
                 items.add("引用")
             }
@@ -542,14 +567,15 @@ class ChatActivity : AppCompatActivity() {
             when (items[which]) {
                 "复制文本" -> copyText(parseMessageBody(1, message.optString("body")).text)
                 "引用" -> setQuote(message)
-                "查看大图" -> ImageViewActivity.start(this, chatId, message.optLong("media_id", 0))
+                "查看大图" -> ImageViewActivity.start(
+                    this,
+                    chatId,
+                    mediaRefOf(message, chatId)?.mediaId ?: 0
+                )
+                "播放视频" -> playVideo(message)
                 "播放语音" -> playVoice(message)
                 "下载并打开" -> downloadAndOpen(message)
-                "查看红包" -> AlertDialog.Builder(this)
-                    .setTitle("红包")
-                    .setMessage(redPacketText(message).ifBlank { "该红包仅作展示，暂不支持领取" })
-                    .setPositiveButton("知道了", null)
-                    .show()
+                "查看红包" -> showRedPacket(message)
                 "查看名片" -> openCard(message)
                 "查看小程序信息" -> showMiniAppInfo(message)
                 "查看发送者资料" -> UserProfileActivity.start(this, message.optLong("sender_id", 0))
@@ -611,14 +637,14 @@ class ChatActivity : AppCompatActivity() {
     }
 
     private fun playVoice(message: JSONObject) {
-        val mediaId = message.optLong("media_id", 0)
-        if (mediaId <= 0) {
+        val ref = mediaRefOf(message, chatId)
+        if (ref == null) {
             toast("语音不可用")
             return
         }
         lifecycleScope.launch {
             val pd = ProgressDialog.show(this@ChatActivity, null, "加载语音…", true, false)
-            val file = withContext(Dispatchers.IO) { MediaRepo.file(chatId, mediaId, "orig") }
+            val file = withContext(Dispatchers.IO) { MediaRepo.file(ref.chatId, ref.mediaId, "orig") }
             pd.dismiss()
             if (file == null) {
                 toast("语音已过期或下载失败")
@@ -628,11 +654,25 @@ class ChatActivity : AppCompatActivity() {
                 mediaPlayer?.release()
                 mediaPlayer = MediaPlayer().apply {
                     setDataSource(file.absolutePath)
-                    setOnCompletionListener { mp -> mp.release(); if (mediaPlayer === mp) mediaPlayer = null }
-                    setOnPreparedListener { it.start() }
+                    setOnCompletionListener { mp ->
+                        runCatching { mp.release() }
+                        if (mediaPlayer === mp) mediaPlayer = null
+                    }
+                    setOnPreparedListener { mp ->
+                        mp.start()
+                        val seconds = voiceDuration(message)
+                        toast(if (seconds > 0) "正在播放语音（${formatDuration(seconds)}）" else "正在播放语音")
+                    }
+                    setOnErrorListener { mp, _, _ ->
+                        runCatching { mp.release() }
+                        if (mediaPlayer === mp) mediaPlayer = null
+                        // 老电视的系统解码器可能不支持该语音封装，交给外部播放器兜底。
+                        toast("系统播放器不支持该语音格式，尝试外部播放器")
+                        VideoPlayer.openExternal(this@ChatActivity, file, "audio/*")
+                        true
+                    }
                     prepareAsync()
                 }
-                toast("正在播放语音（${voiceDuration(message)}秒）")
             } catch (_: Exception) {
                 toast("无法播放语音")
             }

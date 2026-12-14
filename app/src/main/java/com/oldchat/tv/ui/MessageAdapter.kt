@@ -12,8 +12,12 @@ import com.oldchat.tv.data.avatarUrl
 import com.oldchat.tv.data.cardInfoOf
 import com.oldchat.tv.data.displayName
 import com.oldchat.tv.data.fileInfoOf
+import com.oldchat.tv.data.mediaRefOf
+import com.oldchat.tv.data.messageIsVideo
 import com.oldchat.tv.data.miniAppInfoOf
+import com.oldchat.tv.data.moneyText
 import com.oldchat.tv.data.parseMessageBody
+import com.oldchat.tv.data.redPacketInfoOf
 import com.oldchat.tv.data.redPacketText
 import com.oldchat.tv.data.voiceDuration
 import com.oldchat.tv.databinding.ItemMessageLeftBinding
@@ -194,11 +198,15 @@ class MessageAdapter(
                 }
             }
             2 -> {
-                val mediaId = m.optLong("media_id", 0)
+                val mediaId = mediaRefOf(m, chatId)?.mediaId ?: 0
+                if (messageIsVideo(m)) {
+                    v.tvText.visibility = View.VISIBLE
+                    v.tvText.text = "▶ 视频，点击播放"
+                }
                 if (mediaId > 0) {
                     v.ivImage.visibility = View.VISIBLE
                     v.ivImage.loadOcMedia(chatId, mediaId, "thumb")
-                } else {
+                } else if (v.tvText.visibility != View.VISIBLE) {
                     v.tvText.visibility = View.VISIBLE
                     v.tvText.text = "[图片]"
                 }
@@ -212,15 +220,29 @@ class MessageAdapter(
                 val info = fileInfoOf(m)
                 v.tvFileCard.visibility = View.VISIBLE
                 val expired = info.expiresAt > 0 && System.currentTimeMillis() > info.expiresAt
+                val video = messageIsVideo(m)
                 v.tvFileCard.text = buildString {
-                    append("文件：").append(info.name)
+                    append(if (video) "▶ 视频：" else "文件：").append(info.name)
                     if (info.size > 0) append("\n").append(formatSize(info.size))
                     if (expired) append("\n已过期")
                 }
             }
             5 -> {
                 v.llRedPacket.visibility = View.VISIBLE
-                v.tvRedPacket.text = redPacketText(m).ifBlank { "点击查看红包" }
+                val info = redPacketInfoOf(m)
+                v.tvRedPacket.text = if (info != null) {
+                    buildString {
+                        if (info.greeting.isNotBlank()) append(info.greeting).append("\n")
+                        val money = moneyText(info.amount)
+                        if (money.isNotBlank()) append(money)
+                        if (info.count > 0) {
+                            if (money.isNotBlank()) append(" · ")
+                            append(info.count).append("个")
+                        }
+                    }.ifBlank { "点击查看红包" }
+                } else {
+                    redPacketText(m).ifBlank { "点击查看红包" }
+                }
             }
             7 -> {
                 val card = cardInfoOf(m.optString("body"))

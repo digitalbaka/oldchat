@@ -1,6 +1,7 @@
 package com.oldchat.tv.ui
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.view.View
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,9 +22,12 @@ import com.oldchat.tv.data.MomentsRepo
 import com.oldchat.tv.data.Session
 import com.oldchat.tv.data.SyncBus
 import com.oldchat.tv.data.SyncEngine
+import com.oldchat.tv.data.UpdateChecker
+import com.oldchat.tv.data.UpdateInfo
 import com.oldchat.tv.data.avatarMediaId
 import com.oldchat.tv.data.avatarUrl
 import com.oldchat.tv.data.displayName
+import com.oldchat.tv.data.momentMediaIsVideo
 import com.oldchat.tv.data.momentMediaRefs
 import com.oldchat.tv.data.userId
 import com.oldchat.tv.databinding.ActivityMainBinding
@@ -84,6 +88,7 @@ class MainActivity : AppCompatActivity() {
             refreshDialogs(false)
             refreshFriends(false)
             refreshMe()
+            checkUpdate(false)
         }
     }
 
@@ -476,10 +481,7 @@ class MainActivity : AppCompatActivity() {
                 val uid = author.userId()
                 if (uid > 0) UserMomentsActivity.start(this, uid, author.displayName())
             },
-            onImage = { m, index ->
-                val ref = momentMediaRefs(m).getOrNull(index)
-                if (ref != null) ImageViewActivity.start(this, ref.chatId, ref.mediaId)
-            },
+            onImage = { m, index -> openMomentMedia(m, index) },
             onLike = { m ->
                 lifecycleScope.launch {
                     try {
@@ -518,6 +520,15 @@ class MainActivity : AppCompatActivity() {
         }
         b.btnMomentsMore.setOnClickListener { loadMoreMoments() }
         selectMomentScope(MomentsRepo.scopePublic(), false)
+    }
+
+    private fun openMomentMedia(m: JSONObject, index: Int) {
+        val ref = momentMediaRefs(m).getOrNull(index) ?: return
+        if (momentMediaIsVideo(m, index)) {
+            VideoPlayer.playMedia(this, ref.chatId, ref.mediaId, "朋友圈视频")
+        } else {
+            ImageViewActivity.start(this, ref.chatId, ref.mediaId)
+        }
     }
 
     private fun commentMoment(moment: JSONObject, replyToUserId: Long, title: String) {
@@ -629,6 +640,7 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton("知道了", null)
                 .show()
         }
+        b.btnCheckUpdate.setOnClickListener { checkUpdate(true) }
         b.btnLogout.setOnClickListener {
             showConfirm("退出登录", "退出后将清除本地聊天与媒体缓存，确定吗？", "退出") {
                 lifecycleScope.launch {
@@ -677,6 +689,64 @@ class MainActivity : AppCompatActivity() {
         }
         b.tvMeStats.text = stats
         b.btnCache.text = "缓存管理（${MediaRepo.totalText()}）"
+    }
+
+    // ---------------- 版本更新 ----------------
+
+    private fun checkUpdate(manual: Boolean) {
+        lifecycleScope.launch {
+            if (manual) toast("正在检查更新…")
+            val info = try {
+                withContext(Dispatchers.IO) { UpdateChecker.check(manual) }
+            } catch (e: Exception) {
+                if (manual) toast(e.message ?: "检查更新失败，请检查网络")
+                return@launch
+            }
+            if (info == null) {
+                if (manual) toast("检查更新失败")
+                return@launch
+            }
+            if (!info.hasUpdate) {
+                if (manual) toast("已是最新版本 v${BuildConfig.VERSION_NAME}")
+                return@launch
+            }
+            if (!manual && !UpdateChecker.shouldPrompt(info)) return@launch
+            showUpdateDialog(info)
+        }
+    }
+
+    private fun showUpdateDialog(info: UpdateInfo) {
+        val message = buildString {
+            append("当前版本：v").append(BuildConfig.VERSION_NAME).append("\n")
+            append("最新版本：v").append(info.versionName.ifBlank { info.versionCode.toString() })
+            if (info.fileSize > 0) append("\n安装包：").append(formatSize(info.fileSize))
+            if (info.changelog.isNotBlank()) append("\n\n").append(info.changelog.take(600))
+            if (info.force) append("\n\n此版本为强制更新，请下载后安装。")
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle("发现新版本")
+            .setMessage(message)
+            .setPositiveButton("下载更新") { _, _ -> openUpdateUrl(info) }
+        if (!info.force) {
+            builder.setNegativeButton("以后再说") { _, _ -> UpdateChecker.markPrompted(info) }
+        } else {
+            builder.setCancelable(false)
+        }
+        val dialog = builder.create()
+        dialog.setOnDismissListener { UpdateChecker.markPrompted(info) }
+        dialog.show()
+    }
+
+    private fun openUpdateUrl(info: UpdateInfo) {
+        if (info.downloadUrl.isBlank()) {
+            toast("下载地址为空，请稍后再试")
+            return
+        }
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.downloadUrl)))
+        } catch (_: Exception) {
+            toast("无法打开浏览器，请手动访问：${info.downloadUrl}")
+        }
     }
 
     private suspend fun refreshMe() {

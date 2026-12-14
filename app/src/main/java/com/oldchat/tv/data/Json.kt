@@ -156,6 +156,40 @@ fun redPacketText(msg: JSONObject): String {
     }
 }
 
+/** 红包消息体：{"packet_id":"rp_...","text":"","total_amount":50,"total_count":1,"v":1} */
+data class RedPacketInfo(
+    val packetId: String,
+    val greeting: String,
+    val amount: Double,
+    val count: Int,
+    val raw: JSONObject
+)
+
+fun redPacketInfoOf(msg: JSONObject): RedPacketInfo? {
+    val body = msg.optString("body").trim()
+    if (!body.startsWith("{")) return null
+    val o = try {
+        JSONObject(body)
+    } catch (_: Exception) {
+        return null
+    }
+    val packetId = o.optString("packet_id").ifBlank { o.optString("id") }
+    val greeting = o.optString("text").ifBlank { o.optString("title") }.ifBlank { o.optString("remark") }
+    val amount = o.optDouble("total_amount", o.optDouble("amount", 0.0))
+    val count = o.optInt("total_count", o.optInt("count", 0))
+    if (packetId.isBlank() && amount <= 0 && count <= 0) return null
+    return RedPacketInfo(packetId, greeting, amount, count, o)
+}
+
+fun moneyText(value: Double): String {
+    if (value <= 0) return ""
+    return if (value == Math.floor(value)) {
+        "¥" + value.toLong()
+    } else {
+        String.format(java.util.Locale.US, "¥%.2f", value)
+    }
+}
+
 fun voiceDuration(msg: JSONObject): Int {
     val body = msg.optString("body")
     try {
@@ -167,6 +201,64 @@ fun voiceDuration(msg: JSONObject): Int {
 }
 
 fun mediaIdOf(msg: JSONObject): Long = msg.optLong("media_id", 0)
+
+/**
+ * 消息媒体引用：优先顶层 media_id，其次 body 里的 media_id / media_ref / ocmedia:// 串。
+ * 兼容服务端把媒体信息放进 body JSON 的旧消息。
+ */
+fun mediaRefOf(msg: JSONObject, defaultChatId: Long): OcMediaRef? {
+    val direct = msg.optLong("media_id", 0)
+    if (direct > 0) return OcMediaRef(defaultChatId, direct, "orig")
+    val body = msg.optString("body").trim()
+    if (body.startsWith("{")) {
+        try {
+            val o = JSONObject(body)
+            val id = o.optLong("media_id", o.optLong("id", 0))
+            if (id > 0) return OcMediaRef(defaultChatId, id, "orig")
+            val ref = o.optString("media_ref").ifBlank { o.optString("url") }.ifBlank { o.optString("media_url") }
+            parseOcMedia(ref, defaultChatId)?.let { return it }
+        } catch (_: Exception) {
+        }
+    }
+    return parseOcMedia(body, defaultChatId)
+}
+
+// ---------------- 视频识别（协议未单独定义视频类型，按媒体名/说明识别） ----------------
+
+private val videoExts = setOf(
+    "mp4", "m4v", "mkv", "webm", "mov", "avi", "3gp", "3g2", "ts", "flv", "wmv", "mpeg", "mpg", "ogv"
+)
+
+private val videoNameRegex = Regex(
+    """(?i)[\w\-.]+\.(mp4|m4v|mkv|webm|mov|avi|3gp|3g2|ts|flv|wmv|mpeg|mpg|ogv)(\?|#|\b)"""
+)
+
+fun isVideoName(name: String): Boolean {
+    val ext = name.trim().substringBefore('?').substringBefore('#').substringAfterLast('.', "").lowercase()
+    return ext in videoExts
+}
+
+fun looksLikeVideo(text: String): Boolean =
+    text.contains("video/", ignoreCase = true) || videoNameRegex.containsMatchIn(text)
+
+/** 视频消息判断：type=4 看文件名；type=2 看 body/ext 中的视频线索。 */
+fun messageIsVideo(msg: JSONObject): Boolean {
+    return when (msg.optInt("type", 1)) {
+        4 -> isVideoName(fileInfoOf(msg).name)
+        2 -> {
+            val body = msg.optString("body")
+            if (body.isNotBlank() && looksLikeVideo(body)) return true
+            val extra = msg.optJSONObject("ext")?.optJSONObject("extra")
+            extra != null && extra.optInt("duration", 0) > 0
+        }
+        else -> false
+    }
+}
+
+fun momentMediaIsVideo(moment: JSONObject, index: Int): Boolean {
+    val urls = moment.optJSONArray("media_urls") ?: return false
+    return looksLikeVideo(urls.optString(index))
+}
 
 fun messageTypeName(type: Int): String = when (type) {
     1 -> "文本"

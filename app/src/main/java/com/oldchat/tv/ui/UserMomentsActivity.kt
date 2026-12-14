@@ -11,6 +11,7 @@ import com.oldchat.tv.data.ApiException
 import com.oldchat.tv.data.MomentsRepo
 import com.oldchat.tv.data.Session
 import com.oldchat.tv.data.displayName
+import com.oldchat.tv.data.momentMediaIsVideo
 import com.oldchat.tv.data.momentMediaRefs
 import com.oldchat.tv.data.userId
 import com.oldchat.tv.databinding.ActivityUserMomentsBinding
@@ -61,10 +62,7 @@ class UserMomentsActivity : AppCompatActivity() {
                     UserProfileActivity.start(this, authorId)
                 }
             },
-            onImage = { m, index ->
-                val ref = momentMediaRefs(m).getOrNull(index)
-                if (ref != null) ImageViewActivity.start(this, ref.chatId, ref.mediaId)
-            },
+            onImage = { m, index -> openMomentMedia(m, index) },
             onLike = { m ->
                 lifecycleScope.launch {
                     try {
@@ -153,6 +151,15 @@ class UserMomentsActivity : AppCompatActivity() {
             } finally {
                 loading = false
             }
+        }
+    }
+
+    private fun openMomentMedia(m: JSONObject, index: Int) {
+        val ref = momentMediaRefs(m).getOrNull(index) ?: return
+        if (momentMediaIsVideo(m, index)) {
+            VideoPlayer.playMedia(this, ref.chatId, ref.mediaId, "朋友圈视频")
+        } else {
+            ImageViewActivity.start(this, ref.chatId, ref.mediaId)
         }
     }
 

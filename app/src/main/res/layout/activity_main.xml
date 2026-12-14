@@ -505,6 +505,14 @@
                     android:text="关于" />
 
                 <Button
+                    android:id="@+id/btn_check_update"
+                    style="@style/TvButton"
+                    android:layout_width="360dp"
+                    android:layout_height="50dp"
+                    android:layout_marginTop="10dp"
+                    android:text="检查更新" />
+
+                <Button
                     android:id="@+id/btn_logout"
                     style="@style/TvButton"
                     android:layout_width="360dp"

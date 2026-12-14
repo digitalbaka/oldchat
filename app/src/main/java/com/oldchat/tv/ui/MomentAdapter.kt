@@ -5,6 +5,7 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -15,6 +16,7 @@ import com.oldchat.tv.R
 import com.oldchat.tv.data.avatarMediaId
 import com.oldchat.tv.data.avatarUrl
 import com.oldchat.tv.data.displayName
+import com.oldchat.tv.data.momentMediaIsVideo
 import com.oldchat.tv.data.parseOcMedia
 import com.oldchat.tv.data.userId
 import com.oldchat.tv.data.visibilityText
@@ -142,21 +144,43 @@ class MomentAdapter(
             b.gridImages.visibility = View.VISIBLE
             val size = ctx.dp(148)
             refs.take(9).forEachIndexed { index, ref ->
-                val iv = ImageView(ctx).apply {
+                val frame = FrameLayout(ctx).apply {
                     layoutParams = GridLayout.LayoutParams().apply {
                         width = size
                         height = size
                         setMargins(ctx.dp(3), ctx.dp(3), ctx.dp(3), ctx.dp(3))
                     }
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    setBackgroundResource(R.drawable.bg_image_placeholder)
                     isFocusable = true
                     isClickable = true
                     focusScale(1.05f)
                 }
+                val iv = ImageView(ctx).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    setBackgroundResource(R.drawable.bg_image_placeholder)
+                }
                 iv.loadOcMedia(ref.first, ref.second, ref.third)
-                iv.setOnClickListener { onImage(m, index) }
-                b.gridImages.addView(iv)
+                frame.addView(iv)
+                if (momentMediaIsVideo(m, index)) {
+                    val badge = TextView(ctx).apply {
+                        text = "▶"
+                        textSize = 30f
+                        gravity = Gravity.CENTER
+                        setTextColor(ContextCompat.getColor(ctx, R.color.white))
+                        setBackgroundColor(0x66000000)
+                        layoutParams = FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT
+                        )
+                        isFocusable = false
+                    }
+                    frame.addView(badge)
+                }
+                frame.setOnClickListener { onImage(m, index) }
+                b.gridImages.addView(frame)
             }
         }
 

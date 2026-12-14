@@ -18,6 +18,23 @@
         <item name="android:windowContentOverlay">@null</item>
     </style>
 
+    <!-- 红包弹窗：深色底、无标题栏，按钮焦点由代码显式指定 -->
+    <style name="Theme.OldChatTv.Dialog" parent="Theme.AppCompat.Dialog.Alert">
+        <item name="android:windowBackground">@color/panel</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:colorAccent">@color/accent</item>
+    </style>
+
+    <!-- 视频全屏播放弹窗 -->
+    <style name="Theme.OldChatTv.Video" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/black</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowContentOverlay">@null</item>
+    </style>
+
     <style name="TvButton">
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">44dp</item>
