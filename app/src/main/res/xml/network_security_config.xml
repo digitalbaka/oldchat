@@ -6,4 +6,19 @@
             <certificates src="system" />
         </trust-anchors>
     </base-config>
+
+    <!--
+      更新接口使用 Let's Encrypt 证书链（ISRG Root X1 / X2）。
+      Android 7.1.1 以下的系统证书库里没有 ISRG Root X1，老电视会报
+      CertPathValidatorException: Trust anchor for certification path not found。
+      这里内置根证书作为额外信任锚（API 24+ 生效；更低版本由 TlsTrust 的 TrustManager 兜底）。
+    -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">oc.mcl0.cn</domain>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/oc_root_isrg_x1" />
+            <certificates src="@raw/oc_root_isrg_x2" />
+        </trust-anchors>
+    </domain-config>
 </network-security-config>

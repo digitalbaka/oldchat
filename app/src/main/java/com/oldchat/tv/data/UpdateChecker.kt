@@ -1,5 +1,6 @@
 package com.oldchat.tv.data
 
+import com.oldchat.tv.App
 import com.oldchat.tv.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -46,7 +47,9 @@ object UpdateChecker {
             .get()
             .build()
         try {
-            Api.client.newCall(request).execute().use { resp ->
+            // oc.mcl0.cn 使用 Let's Encrypt 证书链；老电视系统证书库缺少 ISRG Root X1，
+            // 这里使用内置根证书的客户端完成握手（仍保留系统 CA 与主机名校验）。
+            TlsTrust.client(App.instance).newCall(request).execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext cachedAnyway()
                 val text = resp.body?.string().orEmpty()
                 val info = parse(text) ?: return@withContext cachedAnyway()
