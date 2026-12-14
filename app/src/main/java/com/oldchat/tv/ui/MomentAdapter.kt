@@ -2,6 +2,7 @@ package com.oldchat.tv.ui
 
 import android.graphics.Color
 import android.graphics.Typeface
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
@@ -15,13 +16,17 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
+import coil.load
 import com.oldchat.tv.R
 import com.oldchat.tv.data.MediaKind
 import com.oldchat.tv.data.MediaRepo
 import com.oldchat.tv.data.MediaTypes
+import com.oldchat.tv.data.MiniAppInfo
+import com.oldchat.tv.data.OcMediaRef
 import com.oldchat.tv.data.avatarMediaId
 import com.oldchat.tv.data.avatarUrl
 import com.oldchat.tv.data.displayName
+import com.oldchat.tv.data.momentMiniAppOf
 import com.oldchat.tv.data.momentVideoIndexes
 import com.oldchat.tv.data.parseOcMedia
 import com.oldchat.tv.data.userId
@@ -35,6 +40,7 @@ class MomentAdapter(
     private val myUserId: Long,
     private val onAuthor: (JSONObject) -> Unit,
     private val onImage: (JSONObject, Int, Boolean) -> Unit,
+    private val onMiniApp: (JSONObject, MiniAppInfo, OcMediaRef?, Boolean) -> Unit,
     private val onLike: (JSONObject) -> Unit,
     private val onComment: (JSONObject) -> Unit,
     private val onDelete: (JSONObject) -> Unit,
@@ -93,6 +99,7 @@ class MomentAdapter(
         }
 
         fun bind(m: JSONObject) {
+            b.root.tag = m.optLong("id", 0)
             val ctx = b.root.context
             val author = m.optJSONObject("author") ?: JSONObject()
             val authorName = author.displayName()
@@ -119,9 +126,151 @@ class MomentAdapter(
             }
 
             b.rowAuthor.setOnClickListener { onAuthor(m) }
+            bindMiniApp(m)
             bindImages(m)
             bindActions(m)
             bindComments(m)
+        }
+
+        /**
+         * 朋友圈小程序卡片（协议字段 `miniapp`）。
+         * 字段与官方 Web 客户端一致：app_id / name / title / desc / icon / image / author / version_name。
+         * 封面可能是视频（视频类小程序卡片），探测到视频就显示 ▶ 并在点击时走内置播放器。
+         */
+        private fun bindMiniApp(m: JSONObject) {
+            b.llMiniapp.removeAllViews()
+            val info = momentMiniAppOf(m)
+            if (info == null) {
+                b.llMiniapp.visibility = View.GONE
+                return
+            }
+            b.llMiniapp.visibility = View.VISIBLE
+            val ctx = b.root.context
+            val momentId = m.optLong("id", 0)
+            val appName = info.name.ifBlank { info.appId.ifBlank { "小程序" } }
+            val card = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = ctx.dp(10) }
+                setBackgroundResource(R.drawable.bg_item_focus)
+                setPadding(ctx.dp(12), ctx.dp(10), ctx.dp(12), ctx.dp(10))
+                isFocusable = true
+                isClickable = true
+                focusScale(1.01f)
+            }
+
+            val header = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val icon = ImageView(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(ctx.dp(30), ctx.dp(30))
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setBackgroundResource(R.drawable.bg_avatar)
+            }
+            icon.loadCardImage(info.icon, 0)
+            header.addView(icon)
+            header.addView(TextView(ctx).apply {
+                text = appName
+                textSize = 13f
+                setTextColor(ContextCompat.getColor(ctx, R.color.text_secondary))
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f
+                ).apply { marginStart = ctx.dp(8) }
+            })
+            if (info.version.isNotBlank()) {
+                header.addView(TextView(ctx).apply {
+                    text = "v${info.version}"
+                    textSize = 11f
+                    setTextColor(ContextCompat.getColor(ctx, R.color.text_muted))
+                })
+            }
+            card.addView(header)
+
+            card.addView(TextView(ctx).apply {
+                text = info.title.ifBlank { appName }
+                textSize = 16f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(ContextCompat.getColor(ctx, R.color.text_primary))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = ctx.dp(7) }
+            })
+
+            if (info.desc.isNotBlank()) {
+                card.addView(TextView(ctx).apply {
+                    text = info.desc
+                    textSize = 13f
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    setTextColor(ContextCompat.getColor(ctx, R.color.text_secondary))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = ctx.dp(4) }
+                })
+            }
+
+            var coverIsVideo = false
+            val coverRef = mediaRefOfCardValue(info.image)
+            if (coverRef != null) {
+                val frame = FrameLayout(ctx).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        ctx.dp(160)
+                    ).apply { topMargin = ctx.dp(8) }
+                }
+                val cover = ImageView(ctx).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    setBackgroundResource(R.drawable.bg_image_placeholder)
+                }
+                cover.loadCardImage(info.image, 0)
+                frame.addView(cover)
+                val badge = TextView(ctx).apply {
+                    text = "▶"
+                    textSize = 26f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.WHITE)
+                    setBackgroundColor(0x66000000)
+                    layoutParams = FrameLayout.LayoutParams(ctx.dp(54), ctx.dp(54), Gravity.CENTER)
+                    visibility = View.GONE
+                }
+                frame.addView(badge)
+                card.addView(frame)
+                val owner = ctx.findActivity() as? LifecycleOwner
+                owner?.lifecycleScope?.launch {
+                    val file = runCatching { MediaRepo.file(coverRef.chatId, coverRef.mediaId, "thumb") }
+                        .getOrNull() ?: return@launch
+                    if (MediaTypes.kindOfFile(file) == MediaKind.VIDEO && b.root.tag == momentId) {
+                        coverIsVideo = true
+                        badge.visibility = View.VISIBLE
+                    }
+                }
+            }
+
+            card.addView(TextView(ctx).apply {
+                text = "小程序 · $appName    详情 ›"
+                textSize = 12f
+                setTextColor(ContextCompat.getColor(ctx, R.color.text_muted))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = ctx.dp(8) }
+            })
+
+            card.setOnClickListener {
+                onMiniApp(m, info, coverRef, coverIsVideo)
+            }
+            b.llMiniapp.addView(card)
         }
 
         private fun bindImages(m: JSONObject) {
@@ -248,6 +397,35 @@ class MomentAdapter(
                 tv.setOnClickListener { onReply(m, c) }
                 b.llComments.addView(tv)
             }
+        }
+    }
+}
+
+/** 小程序卡片里的 icon / image 可能是 ocmedia:// 引用、纯数字 media_id 或 http(s) 地址。 */
+private fun mediaRefOfCardValue(raw: String): OcMediaRef? {
+    if (raw.isBlank()) return null
+    parseOcMedia(raw, 0)?.let { return it }
+    val id = raw.toLongOrNull()
+    return if (id != null && id > 0) OcMediaRef(0, id, "thumb") else null
+}
+
+private fun ImageView.loadCardImage(raw: String, chatId: Long) {
+    if (raw.isBlank()) return
+    val ref = parseOcMedia(raw, chatId)
+    if (ref != null) {
+        loadOcMedia(ref.chatId, ref.mediaId, "thumb")
+        return
+    }
+    val id = raw.toLongOrNull()
+    if (id != null && id > 0) {
+        loadOcMedia(chatId, id, "thumb")
+        return
+    }
+    if (raw.startsWith("http://") || raw.startsWith("https://")) {
+        load(raw) {
+            placeholder(R.drawable.bg_image_placeholder)
+            error(R.drawable.bg_image_placeholder)
+            crossfade(false)
         }
     }
 }

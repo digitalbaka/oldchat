@@ -57,6 +57,10 @@ class VideoDialog(
     private var prepared = false
     private var durationMs = 0
     private var playCopy: File? = null
+    private var sourceFile: File? = null
+    private var loadStarted = false
+    private var retriedWithCopy = false
+    private var released = false
 
     private val tick = object : Runnable {
         override fun run() {
@@ -82,7 +86,9 @@ class VideoDialog(
         b.llAudioCover.visibility = if (isAudio) View.VISIBLE else View.GONE
         b.tvAudioName.text = fileName.ifBlank { title }
         b.pbProgress.isIndeterminate = true
-        if (isAudio) b.vvPlayer.visibility = View.INVISIBLE
+        // 音频也必须保持 VideoView 可见：VideoView 只有拿到 Surface 后才会真正 setDataSource，
+        // 之前 INVISIBLE 会让 MP3 / 语音永远停在「正在打开…」。
+        b.vvPlayer.visibility = View.VISIBLE
 
         b.vvPlayer.setOnPreparedListener { mp ->
             prepared = true
@@ -98,7 +104,13 @@ class VideoDialog(
             handler.post(tick)
         }
         b.vvPlayer.setOnErrorListener { _, what, extra ->
-            fail("无法播放该${if (isAudio) "音频" else "视频"}格式（${fileExtension()}）。\n系统解码器返回 what=$what extra=$extra。\n可转码为 MP4(H.264)/AAC 后重新发送。")
+            if (!retriedWithCopy && sourceFile != null) {
+                // 第一次失败：可能是硬链接/路径或 Surface 时序问题，换一份真实副本再试一次。
+                retriedWithCopy = true
+                retryWithCopy()
+            } else {
+                fail("无法播放该${if (isAudio) "音频" else "视频"}格式（${fileExtension()}）。\n系统解码器返回 what=$what extra=$extra。\n可转码为 MP4(H.264)/AAC 后重新发送。")
+            }
             true
         }
         b.vvPlayer.setOnCompletionListener {
@@ -106,12 +118,16 @@ class VideoDialog(
             pausedManually = false
             showState("播放结束，按确定键重播")
         }
-        startLoad()
     }
 
     override fun onStart() {
         super.onStart()
         window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        // 必须等 Dialog 窗口 attach 之后再 setVideoPath：缓存命中时如果在 onCreate 里同步 prepare，
+        // 部分电视 vendor MediaPlayer 还没有 Surface 就回 -10102，表现就是「视频只能播放一次」。
+        if (loadStarted) return
+        loadStarted = true
+        b.vvPlayer.post { if (isShowing) startLoad() }
     }
 
     override fun onStop() {
@@ -188,6 +204,7 @@ class VideoDialog(
     }
 
     private fun startLoad() {
+        if (released) return
         if (mediaId <= 0) {
             fail("缺少媒体 ID，无法播放。")
             return
@@ -205,7 +222,7 @@ class VideoDialog(
             val file = withContext(Dispatchers.IO) {
                 runCatching { MediaRepo.file(chatId, mediaId, "orig") }.getOrNull()
             }
-            if (!isShowing) return@launch
+            if (released || !isShowing) return@launch
             if (file == null) {
                 fail("媒体已过期或下载失败（FILE_EXPIRED / MEDIA_NOT_FOUND）。\n文件消息有效期约 7 天，过期后需重新发送。")
             } else {
@@ -214,7 +231,23 @@ class VideoDialog(
         }
     }
 
+    private fun retryWithCopy() {
+        sourceFile?.let { src ->
+            val dir = File(host.cacheDir, "player").apply { mkdirs() }
+            val copy = File(dir, "retry_${System.nanoTime()}.${MediaTypes.extensionForPlayback(fileName, src)}")
+            runCatching { src.copyTo(copy, overwrite = true) }
+            if (copy.isFile && copy.length() > 0) {
+                playCopy?.delete()
+                playCopy = copy
+                showState("正在重新加载…")
+                b.vvPlayer.post { if (isShowing) startPlay(copy) }
+            }
+        }
+    }
+
     private fun startPlay(source: File) {
+        if (released) return
+        sourceFile = source
         showState("正在打开…")
         val playable = preparePlayableFile(source)
         val ext = playable.extension.ifBlank { MediaTypes.extensionForPlayback(fileName, source) }
@@ -237,7 +270,8 @@ class VideoDialog(
         val ext = MediaTypes.extensionForPlayback(fileName, source)
         if (source.extension.equals(ext, ignoreCase = true) && ext.isNotBlank()) return source
         val dir = File(host.cacheDir, "player").apply { mkdirs() }
-        val target = File(dir, "play_${System.nanoTime()}.$ext")
+        runCatching { dir.listFiles()?.forEach { if (it.name.startsWith("play_")) it.delete() } }
+        val target = File(dir, "play_${mediaId}_${System.nanoTime()}.$ext")
         val linked = runCatching {
             android.system.Os.link(source.absolutePath, target.absolutePath)
             true
@@ -309,8 +343,10 @@ class VideoDialog(
     }
 
     fun releasePlayer() {
+        if (released) return
+        released = true
         handler.removeCallbacksAndMessages(null)
-        runCatching { b.vvPlayer.stopPlayback() }
+        if (this::b.isInitialized) runCatching { b.vvPlayer.stopPlayback() }
         playCopy?.delete()
         playCopy = null
         scope.cancel()

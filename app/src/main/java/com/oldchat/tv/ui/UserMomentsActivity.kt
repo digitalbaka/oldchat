@@ -4,10 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.oldchat.tv.data.ApiException
+import com.oldchat.tv.data.MiniAppInfo
 import com.oldchat.tv.data.MomentsRepo
 import com.oldchat.tv.data.Session
 import com.oldchat.tv.data.displayName
@@ -81,6 +83,25 @@ class UserMomentsActivity : AppCompatActivity() {
                             allowVideoSniff = true
                         )
                     }
+                }
+            },
+            onMiniApp = { _, info, coverRef, coverIsVideo ->
+                when {
+                    coverRef != null && coverIsVideo -> VideoDialog(
+                        host = this@UserMomentsActivity,
+                        chatId = coverRef.chatId,
+                        mediaId = coverRef.mediaId,
+                        title = info.title.ifBlank { info.displayName },
+                        fileName = "",
+                        isAudio = false
+                    ).show()
+                    coverRef != null -> ImageViewActivity.start(
+                        this@UserMomentsActivity,
+                        coverRef.chatId,
+                        coverRef.mediaId,
+                        allowVideoSniff = true
+                    )
+                    else -> showMiniAppCard(info)
                 }
             },
             onLike = { m ->
@@ -172,6 +193,24 @@ class UserMomentsActivity : AppCompatActivity() {
                 loading = false
             }
         }
+    }
+
+    private fun showMiniAppCard(info: MiniAppInfo) {
+        val text = buildString {
+            append(info.title.ifBlank { info.displayName })
+            append("\n\n小程序：")
+            append(info.name.ifBlank { info.appId.ifBlank { "未知" } })
+            if (info.appId.isNotBlank()) append("（").append(info.appId).append("）")
+            if (info.author.isNotBlank()) append("\n开发者：").append(info.author)
+            if (info.version.isNotBlank()) append("\n版本：").append(info.version)
+            if (info.desc.isNotBlank()) append("\n\n").append(info.desc)
+            append("\n\n电视版仅展示小程序卡片，不提供小程序容器。")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("小程序卡片")
+            .setMessage(text)
+            .setPositiveButton("知道了", null)
+            .show()
     }
 
     private fun comment(moment: JSONObject, replyToUserId: Long, title: String) {

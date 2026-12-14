@@ -20,6 +20,7 @@ import com.oldchat.tv.data.ChatRepo
 import com.oldchat.tv.data.Db
 import com.oldchat.tv.data.FriendRepo
 import com.oldchat.tv.data.MediaRepo
+import com.oldchat.tv.data.MiniAppInfo
 import com.oldchat.tv.data.MomentsRepo
 import com.oldchat.tv.data.Session
 import com.oldchat.tv.data.SyncBus
@@ -141,6 +142,14 @@ class MainActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        // 朋友圈页：先把焦点交回「广场」，不要一按返回就直接跳回消息页。
+        if (currentTab == 2) {
+            val focus = currentFocus
+            if (focus != null && focus.id != R.id.chip_moments_public && focus.id != R.id.tab_moments) {
+                b.chipMomentsPublic.requestFocus()
+                return
+            }
+        }
         if (currentTab != 0) {
             selectTab(0)
             b.tabMessages.requestFocus()
@@ -504,6 +513,25 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             },
+            onMiniApp = { _, info, coverRef, coverIsVideo ->
+                when {
+                    coverRef != null && coverIsVideo -> VideoDialog(
+                        host = this@MainActivity,
+                        chatId = coverRef.chatId,
+                        mediaId = coverRef.mediaId,
+                        title = info.title.ifBlank { info.displayName },
+                        fileName = "",
+                        isAudio = false
+                    ).show()
+                    coverRef != null -> ImageViewActivity.start(
+                        this@MainActivity,
+                        coverRef.chatId,
+                        coverRef.mediaId,
+                        allowVideoSniff = true
+                    )
+                    else -> showMiniAppCard(info)
+                }
+            },
             onLike = { m ->
                 lifecycleScope.launch {
                     try {
@@ -544,8 +572,26 @@ class MainActivity : AppCompatActivity() {
         selectMomentScope(MomentsRepo.scopePublic(), false)
     }
 
-    private fun commentMoment(moment: JSONObject, replyToUserId: Long, title: String) {
-        showInputDialog(title, "", "说点什么…") { text ->
+    /** 朋友圈小程序卡片只读展示：接口未开放小程序容器，不伪造打开跳转。 */
+    private fun showMiniAppCard(info: MiniAppInfo) {
+        val text = buildString {
+            append(info.title.ifBlank { info.displayName })
+            append("\n\n小程序：")
+            append(info.name.ifBlank { info.appId.ifBlank { "未知" } })
+            if (info.appId.isNotBlank()) append("（").append(info.appId).append("）")
+            if (info.author.isNotBlank()) append("\n开发者：").append(info.author)
+            if (info.version.isNotBlank()) append("\n版本：").append(info.version)
+            if (info.desc.isNotBlank()) append("\n\n").append(info.desc)
+            append("\n\n电视版仅展示小程序卡片，不提供小程序容器。")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("小程序卡片")
+            .setMessage(text)
+            .setPositiveButton("知道了", null)
+            .show()
+    }
+
+    private fun commentMoment(moment: JSONObject, replyToUserId: Long, title: String) {        showInputDialog(title, "", "说点什么…") { text ->
             if (text.isBlank()) return@showInputDialog
             lifecycleScope.launch {
                 try {

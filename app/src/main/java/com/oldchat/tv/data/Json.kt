@@ -151,21 +151,50 @@ fun cardInfoOf(body: String): CardInfo? {
 
 // ---------------- 小程序卡片（只读展示） ----------------
 
-data class MiniAppInfo(val title: String, val appId: String, val icon: String, val desc: String)
+data class MiniAppInfo(
+    val title: String,
+    val appId: String,
+    val icon: String,
+    val desc: String,
+    val name: String = "",
+    val image: String = "",
+    val author: String = "",
+    val version: String = ""
+) {
+    val displayName: String get() = name.ifBlank { title }.ifBlank { appId }
+    val isEmpty: Boolean get() = title.isBlank() && appId.isBlank() && name.isBlank() && image.isBlank() && desc.isBlank()
+}
 
 fun miniAppInfoOf(body: String): MiniAppInfo? {
-    val root = try {
-        JSONObject(body)
-    } catch (_: Exception) {
-        return null
-    }
+    val root = jsonObjectOrNull(body) ?: return null
     val m = root.optJSONObject("miniapp") ?: root
-    return MiniAppInfo(
-        title = m.optString("title").ifBlank { m.optString("name") },
-        appId = m.optString("app_id"),
-        icon = m.optString("icon").ifBlank { m.optString("icon_url") },
-        desc = m.optString("desc").ifBlank { m.optString("description") }
-    )
+    return miniAppInfoOf(m)
+}
+
+/** 小程序对象字段与官方 Web 客户端一致：app_id / name / title / desc / icon / image / author / version_name。 */
+fun miniAppInfoOf(m: JSONObject): MiniAppInfo = MiniAppInfo(
+    title = m.optString("title").ifBlank { m.optString("name") },
+    appId = m.optString("app_id"),
+    icon = m.optString("icon").ifBlank { m.optString("icon_url") },
+    desc = m.optString("desc").ifBlank { m.optString("description") },
+    name = m.optString("name").ifBlank { m.optString("app_name") },
+    image = m.optString("image")
+        .ifBlank { m.optString("cover") }
+        .ifBlank { m.optString("cover_url") },
+    author = m.optString("author"),
+    version = m.optString("version_name").ifBlank { m.optString("version") }
+)
+
+/** 朋友圈条目里的 miniapp 卡片（协议字段 `miniapp`，可能为 null 或 JSON 字符串）。 */
+fun momentMiniAppOf(moment: JSONObject): MiniAppInfo? {
+    val value = moment.opt("miniapp") ?: return null
+    val obj = when (value) {
+        is JSONObject -> value
+        is String -> jsonObjectOrNull(value)
+        else -> null
+    } ?: return null
+    val info = miniAppInfoOf(obj)
+    return info.takeIf { !it.isEmpty }
 }
 
 // ---------------- 文件 ----------------
