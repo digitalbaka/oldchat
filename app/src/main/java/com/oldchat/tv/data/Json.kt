@@ -222,7 +222,7 @@ fun cleanFileName(raw: String): String {
 
 fun fileInfoOf(msg: JSONObject): FileInfo {
     val body = msg.optString("body")
-    var name = ""
+    var name: String
     var size = 0L
     var mediaId = msg.optLong("media_id", 0)
     var mime = msg.optString("mime")

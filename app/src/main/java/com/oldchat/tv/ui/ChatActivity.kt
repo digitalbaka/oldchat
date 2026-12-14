@@ -1,13 +1,13 @@
 package com.oldchat.tv.ui
 
 import android.Manifest
-import android.app.ProgressDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -438,11 +438,10 @@ class ChatActivity : AppCompatActivity() {
 
     private fun sendMediaFiles(paths: List<String>, mimes: List<String>) {
         if (paths.isEmpty()) return
-        val pd = ProgressDialog(this).apply {
+        val pd = ProgressDialogCompat(this).apply {
             setMessage("准备上传…")
-            setCancelable(false)
             setMax(100)
-            setProgressStyle(ProgressDialog.STYLE_HORIZONTAL)
+            setHorizontal(true)
             show()
         }
         lifecycleScope.launch {
@@ -853,10 +852,15 @@ class ChatActivity : AppCompatActivity() {
         }
     }
 
+    // API 31 起无参构造 MediaRecorder() 废弃，但低版本（minSdk 22）没有其它可选构造，只能按版本分支并局部压制。
+    @Suppress("DEPRECATION")
+    private fun createMediaRecorder(): MediaRecorder =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()
+
     private fun startRecording() {
         val dir = File(cacheDir, "record").apply { mkdirs() }
         val file = File(dir, "voice_${System.currentTimeMillis()}.m4a")
-        val mr = MediaRecorder()
+        val mr = createMediaRecorder()
         try {
             mr.setAudioSource(MediaRecorder.AudioSource.MIC)
             mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
@@ -920,9 +924,8 @@ class ChatActivity : AppCompatActivity() {
             file.delete()
             return
         }
-        val pd = ProgressDialog(this).apply {
+        val pd = ProgressDialogCompat(this).apply {
             setMessage("发送语音…")
-            setCancelable(false)
             show()
         }
         lifecycleScope.launch {

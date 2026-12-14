@@ -1,6 +1,5 @@
 package com.oldchat.tv.ui
 
-import android.app.ProgressDialog
 import android.os.Bundle
 import android.view.View
 import androidx.appcompat.app.AppCompatActivity
@@ -60,9 +59,8 @@ class CreateGroupActivity : AppCompatActivity() {
             toast("请至少选择一位好友")
             return
         }
-        val pd = ProgressDialog(this).apply {
+        val pd = ProgressDialogCompat(this).apply {
             setMessage("正在创建群聊…")
-            setCancelable(false)
             show()
         }
         lifecycleScope.launch {

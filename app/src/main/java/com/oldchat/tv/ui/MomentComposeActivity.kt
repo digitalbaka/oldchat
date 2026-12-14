@@ -1,6 +1,5 @@
 package com.oldchat.tv.ui
 
-import android.app.ProgressDialog
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
@@ -82,11 +81,10 @@ class MomentComposeActivity : AppCompatActivity() {
         publishing = true
         b.btnPublish.isEnabled = false
         b.tvStatus.text = "正在发布…"
-        val pd = ProgressDialog(this).apply {
+        val pd = ProgressDialogCompat(this).apply {
             setMessage("准备上传…")
-            setCancelable(false)
             setMax(100)
-            setProgressStyle(ProgressDialog.STYLE_HORIZONTAL)
+            setHorizontal(true)
             show()
         }
         lifecycleScope.launch {

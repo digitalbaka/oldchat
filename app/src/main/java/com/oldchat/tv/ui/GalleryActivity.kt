@@ -1,7 +1,6 @@
 package com.oldchat.tv.ui
 
 import android.Manifest
-import android.app.ProgressDialog
 import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -177,9 +176,8 @@ class GalleryActivity : AppCompatActivity() {
 
     private fun copyAndReturn(images: List<GalleryImage>) {
         if (images.isEmpty()) return
-        val pd = ProgressDialog(this).apply {
+        val pd = ProgressDialogCompat(this).apply {
             setMessage("正在准备图片…")
-            setCancelable(false)
             show()
         }
         lifecycleScope.launch {

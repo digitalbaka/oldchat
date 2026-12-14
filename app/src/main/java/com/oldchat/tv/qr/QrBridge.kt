@@ -111,7 +111,7 @@ object QrBridge {
                 for (addr in Collections.list(nif.inetAddresses)) {
                     if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
                         val host = addr.hostAddress ?: continue
-                        if (best == null || score < best!!.first) best = score to host
+                        if (best == null || score < best.first) best = score to host
                     }
                 }
             }

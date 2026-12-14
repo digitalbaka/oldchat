@@ -100,7 +100,6 @@ class MomentAdapter(
 
         fun bind(m: JSONObject) {
             b.root.tag = m.optLong("id", 0)
-            val ctx = b.root.context
             val author = m.optJSONObject("author") ?: JSONObject()
             val authorName = author.displayName()
             b.tvAuthor.text = authorName
