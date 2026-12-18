@@ -244,7 +244,7 @@ class MessageAdapter(
                         when (kind) {
                             MediaKind.VIDEO, MediaKind.AUDIO -> " · 确认键播放"
                             MediaKind.IMAGE -> " · 确认键查看"
-                            else -> " · 确认键打开"
+                            else -> " · 确认键下载"
                         }
                     )
                     if (expired) append("\n已过期")

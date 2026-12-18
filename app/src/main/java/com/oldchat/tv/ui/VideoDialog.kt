@@ -224,7 +224,10 @@ class VideoDialog(
             }
             if (released || !isShowing) return@launch
             if (file == null) {
-                fail("媒体已过期或下载失败（FILE_EXPIRED / MEDIA_NOT_FOUND）。\n文件消息有效期约 7 天，过期后需重新发送。")
+                fail(
+                    "无法获取${if (isAudio) "音频" else "视频"}文件：${mediaFailureText(MediaRepo.lastError(mediaId, "orig"))}。\n" +
+                        "文件消息有效期约 7 天，过期后需重新发送。"
+                )
             } else {
                 startPlay(file)
             }

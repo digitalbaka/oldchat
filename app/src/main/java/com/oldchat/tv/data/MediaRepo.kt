@@ -3,6 +3,7 @@ package com.oldchat.tv.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Environment
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -32,11 +33,13 @@ object MediaRepo {
     private const val TRIM_TO = 78L * 1024 * 1024
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var appContext: Context
     private lateinit var mediaDir: File
     private val lock = Any()
     private val inflight = HashMap<String, Deferred<File?>>()
     private val pending = ArrayList<Pending>()
     private var flushScheduled = false
+    private val failures = HashMap<String, String>()
 
     private data class Pending(
         val chatId: Long,
@@ -46,6 +49,7 @@ object MediaRepo {
     )
 
     fun init(context: Context) {
+        appContext = context.applicationContext
         mediaDir = File(context.filesDir, "media")
         mediaDir.mkdirs()
         scope.launch {
@@ -58,6 +62,10 @@ object MediaRepo {
     suspend fun file(chatId: Long, mediaId: Long, kind: String): File? {
         if (mediaId <= 0) return null
         cached(mediaId, kind)?.let { return it }
+        negativeCode(mediaId, kind)?.let { code ->
+            noteFailure(mediaId, kind, code)
+            return null
+        }
         val key = "$mediaId:$kind"
         val d = synchronized(lock) {
             inflight[key] ?: scope.async { fetch(chatId, mediaId, kind) }.also { deferred ->
@@ -92,6 +100,76 @@ object MediaRepo {
     fun clearAll() {
         runCatching { mediaDir.listFiles()?.forEach { it.delete() } }
         Db.mediaClear()
+        synchronized(lock) { failures.clear() }
+    }
+
+    /** 最近一次获取该媒体失败的原因（media.getUrls 的错误码或 DOWNLOAD_FAILED），用于给用户明确提示。 */
+    fun lastError(mediaId: Long, kind: String): String? = synchronized(lock) { failures["$mediaId:$kind"] }
+
+    private fun noteFailure(mediaId: Long, kind: String, code: String) {
+        synchronized(lock) { failures["$mediaId:$kind"] = code }
+    }
+
+    private fun clearFailure(mediaId: Long, kind: String) {
+        synchronized(lock) { failures.remove("$mediaId:$kind") }
+    }
+
+    /**
+     * 把 orig 文件另存到应用专属下载目录（外部存储优先，无需额外权限），供文件消息「下载」使用。
+     * 文件名沿用消息里的原始文件名，缺后缀时按文件头补齐；同名同大小直接复用，避免重复落盘。
+     */
+    suspend fun export(chatId: Long, mediaId: Long, fileName: String): File? = withContext(Dispatchers.IO) {
+        if (mediaId <= 0) return@withContext null
+        val source = file(chatId, mediaId, "orig") ?: return@withContext null
+        val dir = exportDir() ?: return@withContext null
+        val target = uniqueTarget(dir, safeFileName(fileName, source, mediaId), source.length())
+        val ok = runCatching {
+            if (source.absolutePath != target.absolutePath) source.copyTo(target, overwrite = true)
+        }.isSuccess
+        if (!ok) return@withContext null
+        target.takeIf { it.isFile && it.length() > 0 }
+    }
+
+    private fun exportDir(): File? {
+        val candidates = ArrayList<File>()
+        runCatching { appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) }.getOrNull()?.let { candidates.add(it) }
+        candidates.add(File(appContext.filesDir, "downloads"))
+        for (dir in candidates) {
+            if (dir.isDirectory || dir.mkdirs()) return dir
+        }
+        return null
+    }
+
+    private fun safeFileName(raw: String, source: File, mediaId: Long): String {
+        var name = raw.trim().substringAfterLast('/').substringAfterLast('\\')
+        name = name.replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1F]"), "_").trim()
+        if (name.isBlank() || name == "." || name == "..") name = "file_$mediaId"
+        val dot = name.lastIndexOf('.')
+        var base = if (dot > 0) name.substring(0, dot) else name
+        var ext = if (dot > 0) name.substring(dot + 1) else ""
+        if (ext.isEmpty() || ext.length > 8 || !ext.all { it.isLetterOrDigit() }) {
+            ext = when (MediaTypes.kindOfFile(source)) {
+                MediaKind.VIDEO -> "mp4"
+                MediaKind.AUDIO -> "mp3"
+                MediaKind.IMAGE -> "jpg"
+                MediaKind.OTHER -> "bin"
+            }
+        }
+        if (base.length > 60) base = base.take(60)
+        return "$base.$ext"
+    }
+
+    private fun uniqueTarget(dir: File, name: String, size: Long): File {
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        var target = File(dir, name)
+        var index = 1
+        while (target.exists() && target.length() != size && index < 100) {
+            target = File(dir, "$base ($index)$ext")
+            index++
+        }
+        return target
     }
 
     private fun cached(mediaId: Long, kind: String): File? {
@@ -106,6 +184,17 @@ object MediaRepo {
         return null
     }
 
+    /**
+     * 命中负缓存（FILE_EXPIRED / MEDIA_NOT_FOUND / PERMISSION_DENIED）时不再重复请求 media.getUrls，
+     * 避免反复点击把网关 60 秒内的两次配额耗尽；超过 10 分钟允许重试，兼顾「刚入群后重新打开」的场景。
+     */
+    private fun negativeCode(mediaId: Long, kind: String): String? {
+        val row = Db.mediaGet(mediaId, kind) ?: return null
+        if (row.state == 0) return null
+        if (System.currentTimeMillis() - row.lastUsed > 10 * 60 * 1000L) return null
+        return synchronized(lock) { failures["$mediaId:$kind"] } ?: "MEDIA_UNAVAILABLE"
+    }
+
     private suspend fun fetch(chatId: Long, mediaId: Long, kind: String): File? {
         val item = awaitUrl(chatId, mediaId, kind) ?: return null
         val url = item.optString("url")
@@ -115,6 +204,7 @@ object MediaRepo {
         if (!ok && fallback.isNotBlank()) ok = tryDownload(fallback, tmp)
         if (!ok || tmp.length() <= 0) {
             tmp.delete()
+            noteFailure(mediaId, kind, "DOWNLOAD_FAILED")
             return null
         }
         val target = File(mediaDir, "${mediaId}_${kind}")
@@ -124,11 +214,25 @@ object MediaRepo {
             tmp.delete()
         }
         Db.mediaPut(mediaId, kind, target.absolutePath, target.length(), 0)
+        clearFailure(mediaId, kind)
         trimIfNeeded()
         return target
     }
 
-    private fun tryDownload(url: String, target: File): Boolean {
+    /** 服务端在本地存储模式下可能返回 `/v3/media/download?...` 这类相对地址，这里统一补全主机。 */
+    private fun absoluteUrl(raw: String): String {
+        val url = raw.trim()
+        return when {
+            url.isEmpty() -> ""
+            url.startsWith("http://") || url.startsWith("https://") -> url
+            url.startsWith("//") -> "https:$url"
+            url.startsWith("/") -> Api.WEB_BASE + url
+            else -> Api.WEB_BASE + "/" + url
+        }
+    }
+
+    private fun tryDownload(rawUrl: String, target: File): Boolean {
+        val url = absoluteUrl(rawUrl)
         if (url.isBlank()) return false
         return try {
             okhttpDownload(url, target)
@@ -200,17 +304,22 @@ object MediaRepo {
                             }
                         }
                         if (hit == null || hit.has("err")) {
-                            val err = hit?.optString("err").orEmpty()
+                            val err = hit?.optString("err").orEmpty().ifBlank { "NO_URL" }
                             if (err == "FILE_EXPIRED" || err == "MEDIA_NOT_FOUND" || err == "PERMISSION_DENIED") {
                                 Db.mediaNegative(p.mediaId, p.kind)
                             }
+                            noteFailure(p.mediaId, p.kind, err)
                             p.deferred.complete(null)
                         } else {
                             p.deferred.complete(hit)
                         }
                     }
-                } catch (_: Exception) {
-                    chunk.forEach { it.deferred.complete(null) }
+                } catch (e: Exception) {
+                    val code = (e as? ApiException)?.code ?: "NETWORK"
+                    chunk.forEach {
+                        noteFailure(it.mediaId, it.kind, code)
+                        it.deferred.complete(null)
+                    }
                 }
             }
         }

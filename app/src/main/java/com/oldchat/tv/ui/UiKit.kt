@@ -91,6 +91,21 @@ fun formatDuration(seconds: Int): String {
     return if (s >= 60) "${s / 60}分${s % 60}秒" else "${s}秒"
 }
 
+/** 把 media.getUrls / 下载失败的错误码翻译成可读提示，避免只给一个笼统的“下载失败”。 */
+fun mediaFailureText(code: String?): String = when (code) {
+    "FILE_EXPIRED" -> "文件已过期（服务器只保留约 7 天），需要发送者重新发送"
+    "MEDIA_NOT_FOUND" -> "服务器上找不到该文件，可能已被删除"
+    "PERMISSION_DENIED" -> "没有该文件的访问权限（可能已退出群聊）"
+    "MEDIA_UNAVAILABLE" -> "该文件当前不可访问，请稍后让发送者重新发送"
+    "NO_URL" -> "服务器没有返回下载地址"
+    "DOWNLOAD_FAILED" -> "下载中断，请检查电视网络后重试"
+    "NETWORK" -> "网络异常，请检查电视网络后重试"
+    "RATE_LIMITED", "CACHE_REUSE_REQUIRED" -> "请求过于频繁，请稍后再试"
+    "UNAUTHORIZED" -> "登录已失效，请返回重新登录"
+    null -> "未知原因"
+    else -> "错误码 $code"
+}
+
 // ---------------- 头像 ----------------
 
 private val avatarColors = intArrayOf(

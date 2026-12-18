@@ -80,7 +80,7 @@ class ImageViewActivity : AppCompatActivity() {
             }
             if (isFinishing || isDestroyed) return@launch
             if (file == null) {
-                showError("媒体已过期或下载失败（FILE_EXPIRED / MEDIA_NOT_FOUND）")
+                showError("无法获取图片文件：${mediaFailureText(MediaRepo.lastError(mediaId, "orig"))}")
                 return@launch
             }
             val kind = when {
