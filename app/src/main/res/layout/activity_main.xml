@@ -489,6 +489,14 @@
                     android:text="我的朋友圈" />
 
                 <Button
+                    android:id="@+id/btn_downloads"
+                    style="@style/TvButton"
+                    android:layout_width="360dp"
+                    android:layout_height="50dp"
+                    android:layout_marginTop="10dp"
+                    android:text="下载文件" />
+
+                <Button
                     android:id="@+id/btn_cache"
                     style="@style/TvButton"
                     android:layout_width="360dp"

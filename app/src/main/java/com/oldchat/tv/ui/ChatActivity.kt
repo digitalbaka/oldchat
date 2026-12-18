@@ -18,7 +18,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.oldchat.tv.R
@@ -32,6 +31,7 @@ import com.oldchat.tv.data.MediaTypes
 import com.oldchat.tv.data.MediaUploader
 import com.oldchat.tv.data.Session
 import com.oldchat.tv.data.SyncBus
+import com.oldchat.tv.data.SyncEngine
 import com.oldchat.tv.data.VideoInfo
 import com.oldchat.tv.data.avatarMediaId
 import com.oldchat.tv.data.avatarUrl
@@ -196,6 +196,8 @@ class ChatActivity : AppCompatActivity() {
         super.onResume()
         ChatRepo.activeChatId = chatId
         refreshNewFromDb()
+        // 回到前台 / 从播放器返回后立刻恢复接收，不等下一轮长轮询。
+        SyncEngine.wake()
     }
 
     override fun onPause() {
@@ -712,33 +714,10 @@ class ChatActivity : AppCompatActivity() {
                     .setMessage(
                         "文件：${info.name}\n大小：${formatSize(file.length())}\n保存位置：${file.absolutePath}"
                     )
-                    .setPositiveButton("打开") { _, _ -> openDownloaded(file) }
+                    .setPositiveButton("打开") { _, _ -> openLocalFile(file) }
                     .setNegativeButton("关闭", null)
                     .show()
             }
-        }
-    }
-
-    /** 已下载文件通过 FileProvider 交给系统应用打开；电视上没有可用应用时明确告知。 */
-    private fun openDownloaded(file: File) {
-        val uri = runCatching {
-            FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-        }.getOrNull()
-        if (uri == null) {
-            toast("无法生成文件访问地址")
-            return
-        }
-        val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, MediaTypes.mimeFor(file.name))
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        if (intent.resolveActivity(packageManager) == null) {
-            toast("已下载，但电视上没有可打开该格式的应用")
-            return
-        }
-        try {
-            startActivity(intent)
-        } catch (e: Exception) {
-            toast("无法打开：${e.message ?: "没有可用应用"}")
         }
     }
 

@@ -57,6 +57,7 @@ class MainActivity : AppCompatActivity() {
     private var dialogReloadJob: Job? = null
     private var expiredHandled = false
     private var lastFriendsRefresh = 0L
+    private var firstResume = true
 
     private val composeLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -92,6 +93,18 @@ class MainActivity : AppCompatActivity() {
             refreshMe()
         }
         autoCheckUpdate()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        SyncEngine.start()
+        if (firstResume) {
+            firstResume = false
+            return
+        }
+        // 休眠唤醒 / 从其他页面返回：立刻补一次增量并刷新会话列表，不等长轮询超时。
+        SyncEngine.wake()
+        scheduleDialogReload()
     }
 
     // ---------------- 导航 ----------------
@@ -675,6 +688,7 @@ class MainActivity : AppCompatActivity() {
         b.btnMyMoments.setOnClickListener {
             UserMomentsActivity.start(this, Session.userId, Session.nickname)
         }
+        b.btnDownloads.setOnClickListener { DownloadsActivity.start(this) }
         b.btnCache.setOnClickListener {
             showConfirm(
                 "缓存管理",

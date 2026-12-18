@@ -3,7 +3,6 @@ package com.oldchat.tv.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.os.Environment
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -33,7 +32,6 @@ object MediaRepo {
     private const val TRIM_TO = 78L * 1024 * 1024
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private lateinit var appContext: Context
     private lateinit var mediaDir: File
     private val lock = Any()
     private val inflight = HashMap<String, Deferred<File?>>()
@@ -49,7 +47,6 @@ object MediaRepo {
     )
 
     fun init(context: Context) {
-        appContext = context.applicationContext
         mediaDir = File(context.filesDir, "media")
         mediaDir.mkdirs()
         scope.launch {
@@ -115,29 +112,19 @@ object MediaRepo {
     }
 
     /**
-     * 把 orig 文件另存到应用专属下载目录（外部存储优先，无需额外权限），供文件消息「下载」使用。
+     * 把 orig 文件另存到应用专属下载目录（[DownloadStore]），供文件消息「下载」使用。
      * 文件名沿用消息里的原始文件名，缺后缀时按文件头补齐；同名同大小直接复用，避免重复落盘。
      */
     suspend fun export(chatId: Long, mediaId: Long, fileName: String): File? = withContext(Dispatchers.IO) {
         if (mediaId <= 0) return@withContext null
         val source = file(chatId, mediaId, "orig") ?: return@withContext null
-        val dir = exportDir() ?: return@withContext null
-        val target = uniqueTarget(dir, safeFileName(fileName, source, mediaId), source.length())
+        val target = DownloadStore.uniqueTarget(safeFileName(fileName, source, mediaId), source.length())
+            ?: return@withContext null
         val ok = runCatching {
             if (source.absolutePath != target.absolutePath) source.copyTo(target, overwrite = true)
         }.isSuccess
         if (!ok) return@withContext null
         target.takeIf { it.isFile && it.length() > 0 }
-    }
-
-    private fun exportDir(): File? {
-        val candidates = ArrayList<File>()
-        runCatching { appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) }.getOrNull()?.let { candidates.add(it) }
-        candidates.add(File(appContext.filesDir, "downloads"))
-        for (dir in candidates) {
-            if (dir.isDirectory || dir.mkdirs()) return dir
-        }
-        return null
     }
 
     private fun safeFileName(raw: String, source: File, mediaId: Long): String {
@@ -157,19 +144,6 @@ object MediaRepo {
         }
         if (base.length > 60) base = base.take(60)
         return "$base.$ext"
-    }
-
-    private fun uniqueTarget(dir: File, name: String, size: Long): File {
-        val dot = name.lastIndexOf('.')
-        val base = if (dot > 0) name.substring(0, dot) else name
-        val ext = if (dot > 0) name.substring(dot) else ""
-        var target = File(dir, name)
-        var index = 1
-        while (target.exists() && target.length() != size && index < 100) {
-            target = File(dir, "$base ($index)$ext")
-            index++
-        }
-        return target
     }
 
     private fun cached(mediaId: Long, kind: String): File? {
