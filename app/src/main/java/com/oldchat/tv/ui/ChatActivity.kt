@@ -288,11 +288,8 @@ class ChatActivity : AppCompatActivity() {
             SyncBus.events.collect { event ->
                 if (event.chatId != chatId && !(event.kind == 100 && event.chatId == 0L)) return@collect
                 when (event.kind) {
-                    1 -> refreshNewFromDb()
-                    2, 3, 4, 5, 6, 7, 100 -> {
-                        if (event.kind == 100 && event.chatId == 0L) refreshNewFromDb()
-                        updateHeader()
-                    }
+                    1, 100 -> refreshNewFromDb()
+                    2, 3, 4, 5, 6, 7 -> updateHeader()
                 }
             }
         }
@@ -542,6 +539,8 @@ class ChatActivity : AppCompatActivity() {
                         else -> "下载文件"
                     }
                 )
+                // 任何文件都可以落盘保存，视频/音频/图片额外保留「下载文件」入口。
+                if (fileKind != MediaKind.OTHER) items.add("下载文件")
                 items.add("引用")
             }
             type == 5 -> items.add("查看红包")
@@ -558,7 +557,8 @@ class ChatActivity : AppCompatActivity() {
                 "查看大图" -> ImageViewActivity.start(this, chatId, message.optLong("media_id", 0))
                 "播放语音" -> playVoice(message)
                 "播放视频" -> if (video != null) playVideo(video) else openFileMessage(message)
-                "播放音频", "查看图片", "下载文件" -> openFileMessage(message)
+                "播放音频", "查看图片" -> openFileMessage(message)
+                "下载文件" -> downloadFileMessage(message)
                 "查看红包" -> showRedPacket(message)
                 "查看名片" -> openCard(message)
                 "查看小程序信息" -> showMiniAppInfo(message)
@@ -656,14 +656,14 @@ class ChatActivity : AppCompatActivity() {
 
     /**
      * 文件消息统一走内置下载路径：视频/音频 → 播放器，图片 → 看图，
-     * 其他格式 → 真正下载到应用专属下载目录，并给出保存位置与失败原因。
+     * 其他格式 → 下载到应用专属下载目录，并给出保存位置与失败原因。
      */
     private fun openFileMessage(message: JSONObject) {
         val ref = mediaRefOf(message, chatId)
         val mediaId = ref?.mediaId ?: 0
         val info = fileInfoOf(message)
         if (mediaId <= 0) {
-            toast("文件缺少媒体 ID，无法打开")
+            toast("文件缺少媒体 ID，无法下载")
             return
         }
         when (MediaTypes.kindOf(info.name, info.mime)) {
@@ -686,6 +686,16 @@ class ChatActivity : AppCompatActivity() {
             MediaKind.IMAGE -> ImageViewActivity.start(this, chatId, mediaId, info.name)
             MediaKind.OTHER -> downloadFile(info, mediaId)
         }
+    }
+
+    /** 文件消息的「下载文件」：任何类型都落到下载目录，不做格式限制。 */
+    private fun downloadFileMessage(message: JSONObject) {
+        val mediaId = mediaRefOf(message, chatId)?.mediaId ?: 0
+        if (mediaId <= 0) {
+            toast("文件缺少媒体 ID，无法下载")
+            return
+        }
+        downloadFile(fileInfoOf(message), mediaId)
     }
 
     /** 内置查看器覆盖不到的格式：下载到应用专属目录，再按结果给出明确提示。 */

@@ -79,8 +79,11 @@ class DownloadsActivity : AppCompatActivity() {
         val entries = files.map { DownloadEntry(it, it.name, it.length(), it.lastModified()) }
         adapter.submit(entries)
         val empty = entries.isEmpty()
+        b.cardSummary.visibility = if (empty) View.GONE else View.VISIBLE
         b.tvEmpty.visibility = if (empty) View.VISIBLE else View.GONE
-        b.tvSummary.text = if (empty) "共 0 个" else "共 ${entries.size} 个 · ${formatSize(files.sumOf { it.length() })}"
+        b.tvSummaryTitle.text = "已下载 ${entries.size} 个文件"
+        b.tvSummarySub.text =
+            "共占用 ${formatSize(files.sumOf { it.length() })} · 确认键打开，按右键进入「保存 / 删除」"
         b.btnDeleteAll.isEnabled = !empty
         b.btnDeleteAll.alpha = if (empty) 0.45f else 1f
 

@@ -135,7 +135,9 @@ object ChatRepo {
         return count
     }
 
-    suspend fun syncMissingMessages() = withContext(io) {
+    /** 补齐所有会话缺失的 seq；返回真正拉到新消息的会话数，供同步层判断是否需要通知界面。 */
+    suspend fun syncMissingMessages(): Int = withContext(io) {
+        var changed = 0
         for (d in Db.dialogsAll()) {
             val chatId = d.optLong("chat_id", 0)
             val top = d.optLong("top_seq", 0)
@@ -151,8 +153,12 @@ object ChatRepo {
                     if (n == 0 || Db.messageMaxSeq(chatId) <= before) break
                 }
             }
-            SyncBus.emit(SyncEvent(100, chatId, null))
+            if (Db.messageMaxSeq(chatId) > max) {
+                changed++
+                SyncBus.emit(SyncEvent(100, chatId, null))
+            }
         }
+        changed
     }
 
     // ---------------- 发送 / 已读 / 编辑 / 撤回 ----------------

@@ -27,14 +27,18 @@ import org.json.JSONObject
  */
 object SyncEngine {
 
-    /** 单次长轮询挂起秒数：越短群消息/会话列表刷新越快，10 秒仍在协议允许范围内。 */
-    private const val POLL_TIMEOUT_SECONDS = 10
+    /**
+     * 单次长轮询挂起秒数。协议把 timeout 夹紧在 1..25 秒，官方建议 25 秒；
+     * 但群消息不写入 pts，只能靠每次 poll 返回后的 dialogs.get 发现，
+     * 因此这里取协议允许的最小值 1 秒，把群消息延迟压到 1 秒量级（约 2 req/s，远低于网关 6 req/s）。
+     */
+    private const val POLL_TIMEOUT_SECONDS = 1
 
     private const val BASE_BACKOFF_MS = 2_000L
     private const val MAX_BACKOFF_MS = 15_000L
 
-    /** 轮询返回后做会话增量的最小间隔，避免连续事件把 dialogs.get 打满。 */
-    private const val SWEEP_MIN_INTERVAL_MS = 2_000L
+    /** 轮询返回后做会话增量的最小间隔（略小于一轮挂起时间，保证每次 poll 返回都能补一次）。 */
+    private const val SWEEP_MIN_INTERVAL_MS = 800L
 
     /** 前台恢复 / 网络恢复触发的补拉最小间隔，防止频繁 onResume 造成重复请求。 */
     private const val WAKE_SWEEP_INTERVAL_MS = 3_000L
@@ -109,7 +113,7 @@ object SyncEngine {
                     if (newPts > 0) Session.savePts(newPts)
                     sweep(SWEEP_MIN_INTERVAL_MS)
                 }
-                delay(if (r.optBoolean("has_more", false)) 200 else 150)
+                delay(if (r.optBoolean("has_more", false)) 100 else 50)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ApiException) {
@@ -149,8 +153,8 @@ object SyncEngine {
     }
 
     /**
-     * 带 since_ms 的会话增量 + 缺失 seq 补齐，随后通知界面从本地库刷新。
-     * 只在 poll 返回、too_long 追平、wake 时调用，不参与高频定时轮询。
+     * 带 since_ms 的会话增量 + 缺失 seq 补齐，只有确实拉到新消息时才通知界面，
+     * 避免 1 秒一轮的轮询把 UI 刷新和 messages.read 打成高频。
      */
     private suspend fun sweep(minIntervalMs: Long) {
         sweepLock.withLock {
@@ -159,8 +163,9 @@ object SyncEngine {
             lastSweepAt = now
             try {
                 ChatRepo.refreshDialogs(false)
-                ChatRepo.syncMissingMessages()
-                SyncBus.emit(SyncEvent(100, 0, null))
+                if (ChatRepo.syncMissingMessages() > 0) {
+                    SyncBus.emit(SyncEvent(100, 0, null))
+                }
             } catch (e: ApiException) {
                 if (e.code == "UNAUTHORIZED") throw e
                 // 其它错误（429 等）静默跳过，等下一次长轮询

@@ -234,13 +234,13 @@ fun Context.openLocalFile(file: File) {
         .setDataAndType(uri, MediaTypes.mimeFor(file.name))
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     if (intent.resolveActivity(packageManager) == null) {
-        toast("已下载，但电视上没有可打开该格式的应用")
+        toast("无法打开此格式")
         return
     }
     try {
         startActivity(intent)
     } catch (e: Exception) {
-        toast("无法打开：${e.message ?: "没有可用应用"}")
+        toast("无法打开此格式")
     }
 }
 
