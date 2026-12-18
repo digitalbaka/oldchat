@@ -25,7 +25,8 @@ class ApiException(
  */
 object Api {
 
-    private const val BASE_HTTPS = "https://oc.mcl0.cn/open/api/rpc"
+    const val WEB_BASE = "https://oc.mcl0.cn"
+    private const val BASE_HTTPS = "$WEB_BASE/open/api/rpc"
     private const val BASE_HTTP = "http://oc.mcl0.cn/open/api/rpc"
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 

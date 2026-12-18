@@ -24,11 +24,14 @@ import com.oldchat.tv.R
 import com.oldchat.tv.data.ApiException
 import com.oldchat.tv.data.ChatRepo
 import com.oldchat.tv.data.Db
+import com.oldchat.tv.data.FileInfo
 import com.oldchat.tv.data.MediaKind
+import com.oldchat.tv.data.MediaRepo
 import com.oldchat.tv.data.MediaTypes
 import com.oldchat.tv.data.MediaUploader
 import com.oldchat.tv.data.Session
 import com.oldchat.tv.data.SyncBus
+import com.oldchat.tv.data.SyncEngine
 import com.oldchat.tv.data.VideoInfo
 import com.oldchat.tv.data.avatarMediaId
 import com.oldchat.tv.data.avatarUrl
@@ -193,6 +196,8 @@ class ChatActivity : AppCompatActivity() {
         super.onResume()
         ChatRepo.activeChatId = chatId
         refreshNewFromDb()
+        // 回到前台 / 从播放器返回后立刻恢复接收，不等下一轮长轮询。
+        SyncEngine.wake()
     }
 
     override fun onPause() {
@@ -283,11 +288,8 @@ class ChatActivity : AppCompatActivity() {
             SyncBus.events.collect { event ->
                 if (event.chatId != chatId && !(event.kind == 100 && event.chatId == 0L)) return@collect
                 when (event.kind) {
-                    1 -> refreshNewFromDb()
-                    2, 3, 4, 5, 6, 7, 100 -> {
-                        if (event.kind == 100 && event.chatId == 0L) refreshNewFromDb()
-                        updateHeader()
-                    }
+                    1, 100 -> refreshNewFromDb()
+                    2, 3, 4, 5, 6, 7 -> updateHeader()
                 }
             }
         }
@@ -534,9 +536,11 @@ class ChatActivity : AppCompatActivity() {
                         MediaKind.VIDEO -> "播放视频"
                         MediaKind.AUDIO -> "播放音频"
                         MediaKind.IMAGE -> "查看图片"
-                        else -> "打开文件"
+                        else -> "下载文件"
                     }
                 )
+                // 任何文件都可以落盘保存，视频/音频/图片额外保留「下载文件」入口。
+                if (fileKind != MediaKind.OTHER) items.add("下载文件")
                 items.add("引用")
             }
             type == 5 -> items.add("查看红包")
@@ -553,7 +557,8 @@ class ChatActivity : AppCompatActivity() {
                 "查看大图" -> ImageViewActivity.start(this, chatId, message.optLong("media_id", 0))
                 "播放语音" -> playVoice(message)
                 "播放视频" -> if (video != null) playVideo(video) else openFileMessage(message)
-                "播放音频", "查看图片", "打开文件" -> openFileMessage(message)
+                "播放音频", "查看图片" -> openFileMessage(message)
+                "下载文件" -> downloadFileMessage(message)
                 "查看红包" -> showRedPacket(message)
                 "查看名片" -> openCard(message)
                 "查看小程序信息" -> showMiniAppInfo(message)
@@ -650,15 +655,15 @@ class ChatActivity : AppCompatActivity() {
     }
 
     /**
-     * 文件消息统一走内置查看路径：视频/音频 → 播放器，图片 → 看图，其他格式给出明确提示。
-     * 不再调用系统 ACTION_VIEW，避免落到浏览器或下载器。
+     * 文件消息统一走内置下载路径：视频/音频 → 播放器，图片 → 看图，
+     * 其他格式 → 下载到应用专属下载目录，并给出保存位置与失败原因。
      */
     private fun openFileMessage(message: JSONObject) {
         val ref = mediaRefOf(message, chatId)
         val mediaId = ref?.mediaId ?: 0
         val info = fileInfoOf(message)
         if (mediaId <= 0) {
-            toast("文件缺少媒体 ID，无法打开")
+            toast("文件缺少媒体 ID，无法下载")
             return
         }
         when (MediaTypes.kindOf(info.name, info.mime)) {
@@ -679,22 +684,51 @@ class ChatActivity : AppCompatActivity() {
                 isAudio = true
             ).show()
             MediaKind.IMAGE -> ImageViewActivity.start(this, chatId, mediaId, info.name)
-            MediaKind.OTHER -> showUnsupportedFile(info)
+            MediaKind.OTHER -> downloadFile(info, mediaId)
         }
     }
 
-    private fun showUnsupportedFile(info: com.oldchat.tv.data.FileInfo) {
-        val ext = MediaTypes.extensionOf(info.name).ifBlank { "未知" }
-        val size = if (info.size > 0) formatSize(info.size) else "未知大小"
-        AlertDialog.Builder(this)
-            .setTitle("无法内置打开")
-            .setMessage(
-                "文件：${info.name}\n格式：$ext\n大小：$size\n\n" +
-                    "电视版只内置了视频、音频、图片查看器，该格式不在可预览范围内，" +
-                    "不会打开浏览器或系统下载器。"
-            )
-            .setPositiveButton("知道了", null)
-            .show()
+    /** 文件消息的「下载文件」：任何类型都落到下载目录，不做格式限制。 */
+    private fun downloadFileMessage(message: JSONObject) {
+        val mediaId = mediaRefOf(message, chatId)?.mediaId ?: 0
+        if (mediaId <= 0) {
+            toast("文件缺少媒体 ID，无法下载")
+            return
+        }
+        downloadFile(fileInfoOf(message), mediaId)
+    }
+
+    /** 内置查看器覆盖不到的格式：下载到应用专属目录，再按结果给出明确提示。 */
+    private fun downloadFile(info: FileInfo, mediaId: Long) {
+        val pd = ProgressDialogCompat(this).apply {
+            setMessage("正在下载 ${info.name}…")
+            show()
+        }
+        lifecycleScope.launch {
+            val file = withContext(Dispatchers.IO) {
+                runCatching { MediaRepo.export(chatId, mediaId, info.name) }.getOrNull()
+            }
+            pd.dismiss()
+            if (isFinishing || isDestroyed) return@launch
+            if (file == null) {
+                AlertDialog.Builder(this@ChatActivity)
+                    .setTitle("下载失败")
+                    .setMessage(
+                        "文件：${info.name}\n原因：${mediaFailureText(MediaRepo.lastError(mediaId, "orig"))}"
+                    )
+                    .setPositiveButton("知道了", null)
+                    .show()
+            } else {
+                AlertDialog.Builder(this@ChatActivity)
+                    .setTitle("下载完成")
+                    .setMessage(
+                        "文件：${info.name}\n大小：${formatSize(file.length())}\n保存位置：${file.absolutePath}"
+                    )
+                    .setPositiveButton("打开") { _, _ -> openLocalFile(file) }
+                    .setNegativeButton("关闭", null)
+                    .show()
+            }
+        }
     }
 
     /** 红包仅只读展示：开放接口没有领取能力，这里不提供任何领取按钮。 */

@@ -3,6 +3,7 @@ package com.oldchat.tv.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -15,13 +16,16 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
+import androidx.core.content.FileProvider
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import coil.load
 import com.oldchat.tv.R
 import com.oldchat.tv.data.MediaRepo
+import com.oldchat.tv.data.MediaTypes
 import com.oldchat.tv.data.parseOcMedia
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -89,6 +93,21 @@ fun formatSize(bytes: Long): String = when {
 fun formatDuration(seconds: Int): String {
     val s = seconds.coerceAtLeast(0)
     return if (s >= 60) "${s / 60}分${s % 60}秒" else "${s}秒"
+}
+
+/** 把 media.getUrls / 下载失败的错误码翻译成可读提示，避免只给一个笼统的“下载失败”。 */
+fun mediaFailureText(code: String?): String = when (code) {
+    "FILE_EXPIRED" -> "文件已过期（服务器只保留约 7 天），需要发送者重新发送"
+    "MEDIA_NOT_FOUND" -> "服务器上找不到该文件，可能已被删除"
+    "PERMISSION_DENIED" -> "没有该文件的访问权限（可能已退出群聊）"
+    "MEDIA_UNAVAILABLE" -> "该文件当前不可访问，请稍后让发送者重新发送"
+    "NO_URL" -> "服务器没有返回下载地址"
+    "DOWNLOAD_FAILED" -> "下载中断，请检查电视网络后重试"
+    "NETWORK" -> "网络异常，请检查电视网络后重试"
+    "RATE_LIMITED", "CACHE_REUSE_REQUIRED" -> "请求过于频繁，请稍后再试"
+    "UNAUTHORIZED" -> "登录已失效，请返回重新登录"
+    null -> "未知原因"
+    else -> "错误码 $code"
 }
 
 // ---------------- 头像 ----------------
@@ -192,6 +211,36 @@ fun ImageView.loadOcMedia(chatId: Long, mediaId: Long, kind: String = "thumb") {
         } else {
             setImageResource(R.drawable.bg_image_placeholder)
         }
+    }
+}
+
+/**
+ * 用系统应用打开本地文件：FileProvider 授权该文件，按扩展名给 MIME；
+ * 电视上没有可处理该格式的应用时明确提示，不静默失败。
+ */
+fun Context.openLocalFile(file: File) {
+    if (!file.isFile) {
+        toast("文件已不存在")
+        return
+    }
+    val uri = runCatching {
+        FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+    }.getOrNull()
+    if (uri == null) {
+        toast("无法生成文件访问地址")
+        return
+    }
+    val intent = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(uri, MediaTypes.mimeFor(file.name))
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    if (intent.resolveActivity(packageManager) == null) {
+        toast("无法打开此格式")
+        return
+    }
+    try {
+        startActivity(intent)
+    } catch (e: Exception) {
+        toast("无法打开此格式")
     }
 }
 
