@@ -97,6 +97,7 @@ class App : Application(), ImageLoaderFactory {
         runCatching {
             File(cacheDir, "pick").listFiles()?.forEach { it.delete() }
             File(cacheDir, "record").listFiles()?.forEach { it.delete() }
+            File(cacheDir, "qrbg").listFiles()?.forEach { it.delete() }
         }
     }
 }

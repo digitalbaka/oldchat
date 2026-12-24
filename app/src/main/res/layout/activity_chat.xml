@@ -48,9 +48,17 @@
         </LinearLayout>
 
         <Button
+            android:id="@+id/btn_bg"
+            style="@style/TvButton"
+            android:layout_width="88dp"
+            android:layout_marginStart="8dp"
+            android:text="背景" />
+
+        <Button
             android:id="@+id/btn_older"
             style="@style/TvButton"
             android:layout_width="88dp"
+            android:layout_marginStart="8dp"
             android:text="更早" />
 
         <Button
@@ -76,13 +84,33 @@
         android:textSize="12sp"
         android:visibility="gone" />
 
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/rv_messages"
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1"
-        android:clipToPadding="false"
-        android:padding="12dp" />
+        android:layout_weight="1">
+
+        <ImageView
+            android:id="@+id/iv_chat_bg"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:contentDescription="@null"
+            android:scaleType="centerCrop"
+            android:visibility="gone" />
+
+        <View
+            android:id="@+id/v_chat_bg_scrim"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#4D000000"
+            android:visibility="gone" />
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/rv_messages"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:padding="12dp" />
+    </FrameLayout>
 
     <LinearLayout
         android:id="@+id/ll_quote_bar"
@@ -205,6 +233,17 @@
             android:paddingStart="0dp"
             android:paddingEnd="0dp"
             android:text="@string/qr_input"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/btn_red_packet"
+            style="@style/TvButton"
+            android:layout_width="68dp"
+            android:layout_height="50dp"
+            android:layout_marginStart="8dp"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:text="@string/red_packet"
             android:textSize="14sp" />
 
         <Button

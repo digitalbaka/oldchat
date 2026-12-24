@@ -31,6 +31,9 @@ object MediaRepo {
     private const val MAX_BYTES = 95L * 1024 * 1024
     private const val TRIM_TO = 78L * 1024 * 1024
 
+    /** 更新安装包也放在媒体目录，计入同一份预算。 */
+    private const val UPDATE_APK = "update.apk"
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var mediaDir: File
     private val lock = Any()
@@ -83,7 +86,17 @@ object MediaRepo {
 
     fun cachedOrNull(mediaId: Long, kind: String): File? = cached(mediaId, kind)
 
-    fun totalBytes(): Long = Db.mediaTotalSize()
+    fun totalBytes(): Long = Db.mediaTotalSize() + updateApkBytes()
+
+    /** 更新安装包路径（[UpdateInstaller] 下载落盘用）。 */
+    fun updateApkFile(): File = File(mediaDir, UPDATE_APK)
+
+    fun updateApkBytes(): Long = updateApkFile().let { if (it.isFile && it.length() > 0) it.length() else 0L }
+
+    /** 更新包落盘 / 删除后调用，重新按 100MB 预算清理最久未用的媒体。 */
+    fun onExternalFileChanged() {
+        scope.launch { trimIfNeeded() }
+    }
 
     fun totalText(): String {
         val bytes = totalBytes()
@@ -300,7 +313,8 @@ object MediaRepo {
     }
 
     private fun trimIfNeeded() {
-        var total = Db.mediaTotalSize()
+        val apkBytes = updateApkBytes()
+        var total = Db.mediaTotalSize() + apkBytes
         if (total <= MAX_BYTES) return
         for (row in Db.mediaRows()) {
             if (total <= TRIM_TO) break
@@ -308,6 +322,8 @@ object MediaRepo {
             Db.mediaRemove(row.mediaId, row.kind)
             total -= row.size
         }
+        // 媒体清空后仍超出预算，才动安装包。
+        if (total > MAX_BYTES && apkBytes > 0) updateApkFile().delete()
     }
 
     private fun cleanupTemp() {

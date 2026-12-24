@@ -17,6 +17,7 @@ import com.oldchat.tv.data.displayName
 import com.oldchat.tv.data.fileInfoOf
 import com.oldchat.tv.data.miniAppInfoOf
 import com.oldchat.tv.data.parseMessageBody
+import com.oldchat.tv.data.redPacketIdOf
 import com.oldchat.tv.data.redPacketInfoOf
 import com.oldchat.tv.data.videoInfoOf
 import com.oldchat.tv.data.voiceDuration
@@ -252,8 +253,18 @@ class MessageAdapter(
             }
             5 -> {
                 val packet = redPacketInfoOf(m)
+                val packetId = redPacketIdOf(m)
                 v.llRedPacket.visibility = View.VISIBLE
-                v.tvRedPacket.text = packet.detailText().ifBlank { "该红包仅作展示" }
+                v.tvRedPacketTitle.text = packet.blessing.ifBlank { "恭喜发财，大吉大利" }
+                v.tvRedPacket.text = buildString {
+                    if (packet.amount.isNotBlank()) append(packet.amount)
+                    if (packet.count.isNotBlank()) {
+                        if (isNotEmpty()) append(" · ")
+                        append(packet.count)
+                    }
+                    if (isNotEmpty()) append('\n')
+                    append(if (packetId.isNotBlank()) "点一下拆开" else "红包信息不完整")
+                }
             }
             7 -> {
                 val card = cardInfoOf(m.optString("body"))
@@ -316,6 +327,7 @@ class MessageAdapter(
         val llVoiceCard: View = root.findViewById(R.id.ll_voice_card)
         val tvVoice: TextView = root.findViewById(R.id.tv_voice)
         val llRedPacket: View = root.findViewById(R.id.ll_red_packet)
+        val tvRedPacketTitle: TextView = root.findViewById(R.id.tv_red_packet_title)
         val tvRedPacket: TextView = root.findViewById(R.id.tv_red_packet)
         val llCard: View = root.findViewById(R.id.ll_card)
         val tvCardName: TextView = root.findViewById(R.id.tv_card_name)

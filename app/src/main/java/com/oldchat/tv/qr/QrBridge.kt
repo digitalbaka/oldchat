@@ -25,6 +25,8 @@ object QrBridge {
     sealed class Target {
         class Login(val onLogin: (String, String) -> Unit) : Target()
         class ChatInput(val chatTitle: String, val onText: (String) -> Unit) : Target()
+        /** 手机上传聊天背景：文件已复制到电视缓存目录，回调在主线程。 */
+        class ChatBackground(val onImage: (java.io.File) -> Unit) : Target()
     }
 
     data class Session(val key: String, val url: String)
@@ -36,6 +38,9 @@ object QrBridge {
     private val sessions = ConcurrentHashMap<String, Target>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var server: BridgeServer? = null
+
+    /** 手机上传聊天背景的体积上限。 */
+    private const val MAX_UPLOAD_BYTES = 20L * 1024 * 1024
 
     @Synchronized
     fun register(target: Target): Session? {
@@ -56,7 +61,11 @@ object QrBridge {
         }
         val key = randomKey()
         sessions[key] = target
-        val path = if (target is Target.Login) "login" else "chat"
+        val path = when (target) {
+            is Target.Login -> "login"
+            is Target.ChatInput -> "chat"
+            is Target.ChatBackground -> "bg"
+        }
         return Session(key, "http://$ip:${s.listeningPort}/$path?k=$key")
     }
 
@@ -144,6 +153,18 @@ object QrBridge {
         return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
     }
 
+    /** 把 NanoHTTPD 的临时上传文件复制到应用缓存，交给电视端处理（临时文件由 NanoHTTPD 自己清理）。 */
+    private fun saveUpload(source: java.io.File): java.io.File? {
+        return try {
+            val dir = java.io.File(com.oldchat.tv.App.instance.cacheDir, "qrbg").apply { mkdirs() }
+            val dest = java.io.File(dir, "bg_${System.currentTimeMillis()}.img")
+            source.copyTo(dest, overwrite = true)
+            dest.takeIf { it.isFile && it.length() > 0 }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun html(status: NanoHTTPD.Response.Status, body: String): NanoHTTPD.Response {
         return NanoHTTPD.newFixedLengthResponse(status, "text/html; charset=utf-8", body).apply {
             addHeader("Cache-Control", "no-store")
@@ -215,6 +236,24 @@ $err
         )
     }
 
+    private fun bgPage(key: String, error: String?): String {
+        val err = if (error.isNullOrBlank()) "" else "<div class=\"err\">${esc(error)}</div>"
+        return shell(
+            "旧聊TV 聊天背景",
+            """<h1>上传聊天背景</h1>
+<p>选择手机相册里的图片，上传后电视会自动把它设为聊天背景。</p>
+$err
+<form method="post" action="/bg?k=${esc(key)}" enctype="multipart/form-data">
+<div class="card">
+<label for="image">图片（建议横版，20MB 以内）</label>
+<input id="image" name="image" type="file" accept="image/*" required>
+<button type="submit">上传到电视</button>
+</div>
+</form>
+<p class="tip">图片会压缩到 1920×1080 以内保存，只占很少的电视存储。</p>"""
+        )
+    }
+
     private fun successPage(title: String, message: String): String {
         return shell(
             "旧聊TV",
@@ -241,10 +280,16 @@ $err
             session.parameters.forEach { (k, values) ->
                 values.firstOrNull()?.let { params[k] = it }
             }
+            // 聊天背景走 multipart 上传，单独放宽体积限制；其它表单仍然只允许几十 KB。
+            val multipart = (session.headers["content-type"] ?: "")
+                .contains("multipart/form-data", ignoreCase = true)
+            var uploads: List<String> = emptyList()
             if (session.method == Method.POST) {
-                val length = session.headers["content-length"]?.toIntOrNull() ?: 0
-                if (length > 64 * 1024) {
-                    return QrBridge.html(Response.Status.BAD_REQUEST, QrBridge.errorPage("提交内容过长"))
+                val length = session.headers["content-length"]?.trim()?.toLongOrNull() ?: 0L
+                val limit = if (multipart) QrBridge.MAX_UPLOAD_BYTES else 64L * 1024
+                if (length > limit) {
+                    val tip = if (multipart) "图片太大，请换一张小于 20MB 的图片" else "提交内容过长"
+                    return QrBridge.html(Response.Status.BAD_REQUEST, QrBridge.errorPage(tip))
                 }
                 val files = HashMap<String, String>()
                 val merged = HashMap(params)
@@ -261,6 +306,7 @@ $err
                 files["postData"]?.let { body ->
                     QrBridge.decodeForm(body).forEach { (name, value) -> merged[name] = value }
                 }
+                uploads = files.filterKeys { it != "postData" }.values.filter { it.isNotBlank() }
                 params.clear()
                 params.putAll(merged)
             }
@@ -301,6 +347,29 @@ $err
                         }
                     } else {
                         QrBridge.html(Response.Status.OK, QrBridge.chatPage(key, target.chatTitle, null))
+                    }
+                }
+                path == "/bg" && target is Target.ChatBackground -> {
+                    if (session.method == Method.POST) {
+                        val uploaded = uploads.firstOrNull()?.let { java.io.File(it) }
+                        val saved = if (uploaded != null && uploaded.isFile && uploaded.length() > 0) {
+                            QrBridge.saveUpload(uploaded)
+                        } else {
+                            null
+                        }
+                        if (saved == null) {
+                            QrBridge.html(Response.Status.OK, QrBridge.bgPage(key, "没有收到图片，请重新选择"))
+                        } else {
+                            QrBridge.mainHandler.post {
+                                runCatching { target.onImage(saved) }
+                            }
+                            QrBridge.html(
+                                Response.Status.OK,
+                                QrBridge.successPage("已上传到电视", "电视正在把这张图设为聊天背景，可以关闭此页面了。")
+                            )
+                        }
+                    } else {
+                        QrBridge.html(Response.Status.OK, QrBridge.bgPage(key, null))
                     }
                 }
                 path == "/" -> QrBridge.html(Response.Status.OK, QrBridge.successPage("旧聊TV", "请扫描电视上的二维码"))

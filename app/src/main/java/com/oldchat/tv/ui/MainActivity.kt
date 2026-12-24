@@ -27,6 +27,7 @@ import com.oldchat.tv.data.SyncBus
 import com.oldchat.tv.data.SyncEngine
 import com.oldchat.tv.data.UpdateChecker
 import com.oldchat.tv.data.UpdateInfo
+import com.oldchat.tv.data.UpdateInstaller
 import com.oldchat.tv.data.avatarMediaId
 import com.oldchat.tv.data.avatarUrl
 import com.oldchat.tv.data.displayName
@@ -692,7 +693,7 @@ class MainActivity : AppCompatActivity() {
         b.btnCache.setOnClickListener {
             showConfirm(
                 "缓存管理",
-                "媒体缓存占用 ${MediaRepo.totalText()}（上限约 100MB，超出自动按最近使用清理）。\n清理后图片/语音需要重新下载。",
+                "本地缓存占用 ${MediaRepo.totalText()}（图片/语音/文件与更新安装包共用，上限约 100MB，超出自动按最近使用清理）。\n清理后图片/语音需要重新下载。",
                 "清理"
             ) {
                 MediaRepo.clearAll()
@@ -731,7 +732,7 @@ class MainActivity : AppCompatActivity() {
     private fun autoCheckUpdate() {
         lifecycleScope.launch {
             val info = runCatching { UpdateChecker.check(false) }.getOrNull() ?: return@launch
-            if (info.hasUpdate) showUpdateDialog(info)
+            if (info.hasUpdate && info.latestCode > UpdateInstaller.ignoredCode()) showUpdateDialog(info)
         }
     }
 
@@ -757,18 +758,85 @@ class MainActivity : AppCompatActivity() {
 
     private fun showUpdateDialog(info: UpdateInfo) {
         val size = if (info.fileSize > 0) formatSize(info.fileSize) else "未知大小"
+        val cacheText = if (info.fileSize > 0 && info.fileSize > 95L * 1024 * 1024) {
+            "安装包比缓存上限大，下载时会清空媒体缓存。"
+        } else {
+            "安装包会存到电视本地缓存，与图片/语音共用约 100MB 上限。"
+        }
         val message = buildString {
             append("最新版本：v").append(info.latestName.ifBlank { info.latestCode.toString() }).append("\n")
             append("安装包大小：").append(size).append("\n")
             if (info.changelog.isNotBlank()) append("\n").append(info.changelog.trim()).append("\n")
-            append("\n电视端不自动下载安装，可复制链接后在其它设备下载，再通过 U 盘/ADB 安装。")
+            append("\n").append(cacheText)
         }
         val builder = AlertDialog.Builder(this)
             .setTitle(if (info.force) "发现新版本（强制更新）" else "发现新版本")
             .setMessage(message)
-            .setPositiveButton("复制下载链接") { _, _ -> copyUpdateUrl(info) }
-        if (!info.force) builder.setNegativeButton("稍后", null)
+            .setPositiveButton("更新") { _, _ -> startUpdateDownload(info) }
+            .setNeutralButton("复制链接") { _, _ -> copyUpdateUrl(info) }
+        if (!info.force) {
+            builder.setNegativeButton("忽略更新") { _, _ -> ignoreUpdate(info) }
+        }
         builder.setCancelable(!info.force).show()
+    }
+
+    /** 忽略该版本：写入 kv，自动检查时同版本不再弹窗（手动检查仍会提示）。 */
+    private fun ignoreUpdate(info: UpdateInfo) {
+        UpdateInstaller.ignore(info.latestCode)
+        toast("已忽略 v${info.latestName.ifBlank { info.latestCode.toString() }}，可在「我的 → 检查更新」重新查看")
+    }
+
+    private fun startUpdateDownload(info: UpdateInfo) {
+        if (info.downloadUrl.isBlank()) {
+            toast("服务端未返回下载地址")
+            return
+        }
+        if (!UpdateInstaller.canInstall(this)) {
+            showConfirm(
+                "需要安装权限",
+                "系统需要允许旧聊TV安装应用。请在打开的设置页里打开允许开关，然后回到这里再点“更新”。",
+                "去设置"
+            ) { UpdateInstaller.openInstallSettings(this) }
+            return
+        }
+        val pd = ProgressDialogCompat(this).apply {
+            setMessage("正在下载更新…")
+            setMax(100)
+            setHorizontal(true)
+            show()
+        }
+        lifecycleScope.launch {
+            val apk = try {
+                withContext(Dispatchers.IO) {
+                    UpdateInstaller.download(info) { percent ->
+                        runOnUiThread {
+                            if (percent < 0) {
+                                pd.setHorizontal(false)
+                            } else {
+                                pd.setHorizontal(true)
+                                pd.progress = percent
+                                pd.setMessage("正在下载更新… $percent%")
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                null
+            }
+            pd.dismiss()
+            if (isFinishing || isDestroyed) return@launch
+            loadMeCache()
+            if (apk == null) {
+                showConfirm(
+                    "更新下载失败",
+                    "安装包没有下载成功，请检查电视网络后重试；也可以复制下载链接到其它设备下载安装。",
+                    "复制链接"
+                ) { copyUpdateUrl(info) }
+                return@launch
+            }
+            val error = UpdateInstaller.install(this@MainActivity, apk)
+            if (error != null) toast(error)
+        }
     }
 
     private fun copyUpdateUrl(info: UpdateInfo) {

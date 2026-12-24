@@ -1,5 +1,6 @@
 package com.oldchat.tv.data
 
+import com.oldchat.tv.net.NoiseSession
 import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -313,6 +314,130 @@ object Api {
                 .put("limit", 200),
             poll = true
         )
+    }
+
+    // ---------------- 主服加密通道 / 红包 ----------------
+
+    @Volatile
+    private var v3Base: String = ""
+
+    /**
+     * 红包只能走主服 /v3 加密通道：开放网关白名单不含 redpacket.*，会直接返回 403 METHOD_NOT_ALLOWED。
+     * 这里复用网关登录拿到的同一个 token，只是把信封装进 Noise NK 加密帧后 POST 到 /v3/rpc。
+     */
+    fun v3Call(method: String, params: JSONObject = JSONObject(), readTimeoutMs: Int = 30_000): JSONObject {
+        var lastError: ApiException? = null
+        for (attempt in 1..2) {
+            val host = v3Host()
+            val envelope = JSONObject()
+            if (method != "auth.login" && token.isNotBlank()) envelope.put("token", token)
+            envelope.put(
+                "calls",
+                JSONArray().put(JSONObject().put("id", 1).put("m", method).put("p", params))
+            )
+            val frame = try {
+                NoiseSession.ensure(host)
+                NoiseSession.encrypt(host, envelope.toString().toByteArray(Charsets.UTF_8))
+            } catch (e: Exception) {
+                NoiseSession.clear()
+                lastError = ApiException("NOISE_ERROR", "加密通道握手失败：${e.message ?: "未知错误"}")
+                continue
+            }
+            val resp = try {
+                NoiseSession.postFrame("$host/v3/rpc", frame, readTimeoutMs)
+            } catch (e: Exception) {
+                NoiseSession.clear()
+                lastError = ApiException("NETWORK", "连接主服加密通道失败：${e.message ?: "网络错误"}")
+                continue
+            }
+            if (resp == null) {
+                val text = NoiseSession.lastErrorText.trim()
+                if (attempt == 1 && NoiseSession.isFrameError(text)) {
+                    NoiseSession.clear()
+                    continue
+                }
+                throw ApiException("HTTP_${NoiseSession.lastStatus}", "主服拒绝了请求（${text.take(200)}）")
+            }
+            val plain = try {
+                NoiseSession.decrypt(resp)
+            } catch (e: Exception) {
+                if (attempt == 1) {
+                    NoiseSession.clear()
+                    continue
+                }
+                throw ApiException("NOISE_DECRYPT", "通道解密失败，请重新登录后再试")
+            }
+            val root = try {
+                JSONObject(String(plain, Charsets.UTF_8))
+            } catch (e: Exception) {
+                throw ApiException("BAD_JSON", "服务器响应格式错误")
+            }
+            val results = root.optJSONArray("results")
+            if (results == null || results.length() == 0) {
+                val err = root.optString("err", "UNKNOWN")
+                throw ApiException(err, root.optString("msg", err))
+            }
+            val r = results.optJSONObject(0)
+            if (r != null && r.optBoolean("ok", false)) {
+                return r.optJSONObject("r") ?: JSONObject()
+            }
+            val code = r?.optString("err").orEmpty().ifBlank { "ERROR" }
+            val msg = r?.optString("msg").orEmpty().ifBlank {
+                if (code == "UNAUTHORIZED") "登录已失效，请返回重新登录" else code
+            }
+            throw ApiException(code, msg)
+        }
+        throw lastError ?: ApiException("NOISE_ERROR", "加密通道重试后仍失败")
+    }
+
+    /** /v3 通道的地址：先试网站主域，TLS 不可用（老电视）时退到 http，再不行看 /v3/bootstrap。 */
+    private fun v3Host(): String {
+        v3Base.takeIf { it.isNotBlank() }?.let { return it }
+        for (candidate in listOf(originOf(WEB_BASE), originOf(BASE_HTTP))) {
+            if (candidate.isBlank()) continue
+            try {
+                NoiseSession.fetchKeys(candidate)
+                v3Base = candidate
+                return candidate
+            } catch (_: Exception) {
+            }
+            try {
+                val base = NoiseSession.bootstrap(candidate)
+                val origin = originOf(base)
+                if (origin.isNotBlank()) {
+                    v3Base = origin
+                    return origin
+                }
+            } catch (_: Exception) {
+            }
+        }
+        throw ApiException("NOISE_UNAVAILABLE", "这台服务器没有开放加密通道，红包暂不可用")
+    }
+
+    private fun originOf(url: String): String {
+        val scheme = url.indexOf("://")
+        if (scheme < 0) return ""
+        val slash = url.indexOf('/', scheme + 3)
+        return if (slash < 0) url else url.substring(0, slash)
+    }
+
+    fun redPacketSend(chatId: Long, title: String, totalAmount: Int, totalCount: Int): JSONObject {
+        return v3Call(
+            "redpacket.send",
+            JSONObject()
+                .put("chat_id", chatId)
+                .put("title", title.trim())
+                .put("total_amount", totalAmount)
+                .put("total_count", totalCount.coerceAtLeast(1))
+        )
+    }
+
+    fun redPacketDetail(packetId: String): JSONObject {
+        return v3Call("redpacket.detail", JSONObject().put("packet_id", packetId.trim()))
+    }
+
+    fun redPacketClaim(packetId: String): JSONObject {
+        return v3Call("redpacket.claim", JSONObject().put("packet_id", packetId.trim()))
     }
 
     // ---------------- 媒体 ----------------

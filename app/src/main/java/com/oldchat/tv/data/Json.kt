@@ -307,8 +307,21 @@ fun redPacketInfoOf(msg: JSONObject): RedPacketInfo {
     return RedPacketInfo(blessing.trim(), amount.trim(), count.trim())
 }
 
-private fun formatAmount(value: Double, packet: JSONObject): String {
-    // 常见实现用「分」存储；带明确单位字段时直接按字段展示。
+/**
+ * 红包的 packet_id（拆红包必须的入参）：
+ * 顶层 packet_id，或 redpacket / red_packet / hongbao / packet 对象里的 packet_id。
+ */
+fun redPacketIdOf(msg: JSONObject): String {
+    val o = jsonObjectOrNull(msg.optString("body")) ?: return ""
+    o.optString("packet_id").trim().takeIf { it.isNotBlank() }?.let { return it }
+    for (key in listOf("redpacket", "red_packet", "hongbao", "packet")) {
+        val p = o.optJSONObject(key) ?: continue
+        p.optString("packet_id").trim().takeIf { it.isNotBlank() }?.let { return it }
+    }
+    return ""
+}
+
+private fun formatAmount(value: Double, packet: JSONObject): String {    // 常见实现用「分」存储；带明确单位字段时直接按字段展示。
     val unit = packet.optString("amount_unit").ifBlank { packet.optString("unit") }.lowercase()
     if (unit == "cent" || unit == "cents" || unit == "fen" || unit == "分") {
         return String.format(java.util.Locale.US, "%.2f 元", value / 100.0)

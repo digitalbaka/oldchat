@@ -8,6 +8,8 @@
 .externalNativeBuild
 .cxx
 app/build
+/app/release/
+/.trae/
 api-docs.md
 
 .attachments/

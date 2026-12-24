@@ -67,6 +67,7 @@ object Session {
 
     fun clearLocal() {
         Api.token = ""
+        ChatBackground.clear()
         Db.wipe()
         MediaRepo.clearAll()
     }

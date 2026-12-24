@@ -22,6 +22,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.oldchat.tv.R
 import com.oldchat.tv.data.ApiException
+import com.oldchat.tv.data.ChatBackground
 import com.oldchat.tv.data.ChatRepo
 import com.oldchat.tv.data.Db
 import com.oldchat.tv.data.FileInfo
@@ -29,6 +30,7 @@ import com.oldchat.tv.data.MediaKind
 import com.oldchat.tv.data.MediaRepo
 import com.oldchat.tv.data.MediaTypes
 import com.oldchat.tv.data.MediaUploader
+import com.oldchat.tv.data.RedPacketRepo
 import com.oldchat.tv.data.Session
 import com.oldchat.tv.data.SyncBus
 import com.oldchat.tv.data.SyncEngine
@@ -42,13 +44,16 @@ import com.oldchat.tv.data.mediaRefOf
 import com.oldchat.tv.data.messagePreview
 import com.oldchat.tv.data.miniAppInfoOf
 import com.oldchat.tv.data.parseMessageBody
+import com.oldchat.tv.data.redPacketIdOf
 import com.oldchat.tv.data.redPacketInfoOf
 import com.oldchat.tv.data.videoInfoOf
 import com.oldchat.tv.data.voiceDuration
 import com.oldchat.tv.databinding.ActivityChatBinding
 import com.oldchat.tv.databinding.DialogQrBinding
+import com.oldchat.tv.databinding.DialogRedPacketSendBinding
 import com.oldchat.tv.qr.QrBridge
 import com.oldchat.tv.qr.QrUtils
+import coil.load
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -89,6 +94,10 @@ class ChatActivity : AppCompatActivity() {
     private var qrDialog: AlertDialog? = null
     private var qrKey: String? = null
 
+    /** 手机上传聊天背景用 */
+    private var bgQrDialog: AlertDialog? = null
+    private var bgQrKey: String? = null
+
     private val galleryLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode != RESULT_OK) return@registerForActivityResult
@@ -96,6 +105,15 @@ class ChatActivity : AppCompatActivity() {
             val paths = data.getStringArrayListExtra(GalleryActivity.EXTRA_PATHS) ?: return@registerForActivityResult
             val mimes = data.getStringArrayListExtra(GalleryActivity.EXTRA_MIMES) ?: ArrayList()
             sendMediaFiles(paths, mimes)
+        }
+
+    /** 聊天背景：相册单选取图。 */
+    private val bgGalleryLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode != RESULT_OK) return@registerForActivityResult
+            val path = result.data?.getStringArrayListExtra(GalleryActivity.EXTRA_PATHS)?.firstOrNull()
+                ?: return@registerForActivityResult
+            setChatBackgroundFrom(File(path))
         }
 
     private val fileLauncher =
@@ -170,6 +188,8 @@ class ChatActivity : AppCompatActivity() {
         b.btnEmoji.setOnClickListener { showEmojiPanel() }
         b.btnVoice.setOnClickListener { toggleRecording() }
         b.btnQr.setOnClickListener { showQrInput() }
+        b.btnBg.setOnClickListener { showChatBackgroundMenu() }
+        b.btnRedPacket.setOnClickListener { showSendRedPacket() }
         b.btnQuoteCancel.setOnClickListener { clearQuote() }
         b.tvVoiceHint.visibility = View.GONE
         b.llQuoteBar.visibility = View.GONE
@@ -187,6 +207,7 @@ class ChatActivity : AppCompatActivity() {
         b.etInput.nextFocusUpId = R.id.rv_messages
 
         updateHeader()
+        applyChatBackground()
         loadOnOpen()
         observeSync()
         b.btnImage.requestFocus()
@@ -207,6 +228,7 @@ class ChatActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         closeQrDialog()
+        closeBgQrDialog()
         QrBridge.stopAll()
         cancelRecording(true)
         super.onDestroy()
@@ -731,18 +753,173 @@ class ChatActivity : AppCompatActivity() {
         }
     }
 
-    /** 红包仅只读展示：开放接口没有领取能力，这里不提供任何领取按钮。 */
-    private fun showRedPacket(message: JSONObject) {
-        val packet = redPacketInfoOf(message)
-        val text = buildString {
-            append(packet.detailText().ifBlank { "该红包消息没有可展示的文本内容" })
-            append("\n\n官方开放接口未提供红包领取能力，此处仅展示消息内容。")
+    // ---------------- 红包（走主服 /v3 加密通道） ----------------
+
+    private fun showSendRedPacket() {
+        val view = DialogRedPacketSendBinding.inflate(layoutInflater)
+        view.etTitle.setText("恭喜发财，大吉大利")
+        if (isGroup) {
+            view.etCount.setText("1")
+        } else {
+            view.llCount.visibility = View.GONE
         }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(if (isGroup) "发群红包" else "发红包")
+            .setView(view.root)
+            .setPositiveButton("塞进红包", null)
+            .setNegativeButton("取消", null)
+            .create()
+        dlg.setOnShowListener {
+            dlg.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+                val title = view.etTitle.text.toString().trim().ifBlank { "恭喜发财，大吉大利" }
+                val amount = view.etAmount.text.toString().trim().toIntOrNull() ?: 0
+                val count = if (isGroup) view.etCount.text.toString().trim().toIntOrNull() ?: 0 else 1
+                if (amount <= 0) {
+                    view.tvTip.text = "请输入有效的旧币数量"
+                    return@setOnClickListener
+                }
+                if (isGroup && count <= 0) {
+                    view.tvTip.text = "个数要是正整数"
+                    return@setOnClickListener
+                }
+                dlg.dismiss()
+                sendRedPacket(title, amount, count)
+            }
+        }
+        dlg.show()
+        view.etTitle.requestFocus()
+    }
+
+    private fun sendRedPacket(title: String, amount: Int, count: Int) {
+        val pd = ProgressDialogCompat(this).apply {
+            setMessage("发红包中…")
+            show()
+        }
+        lifecycleScope.launch {
+            try {
+                val (message, coin) = withContext(Dispatchers.IO) {
+                    RedPacketRepo.send(chatId, title, amount, count)
+                }
+                pd.dismiss()
+                if (message.optLong("seq", 0) > 0) {
+                    adapter.append(message)
+                    scrollToBottom()
+                } else {
+                    refreshNewFromDb()
+                }
+                toast(if (coin >= 0) "红包已发出，余额 $coin 旧币" else "红包已发出")
+            } catch (e: Exception) {
+                pd.dismiss()
+                toast(redPacketErrorText(e))
+            }
+        }
+    }
+
+    /** 点红包气泡：先查详情，再按 can_claim / 剩余数量决定是否能拆。 */
+    private fun showRedPacket(message: JSONObject) {
+        val packetId = redPacketIdOf(message)
+        if (packetId.isBlank()) {
+            showRedPacketReadonly(message)
+            return
+        }
+        val pd = ProgressDialogCompat(this).apply {
+            setMessage("正在打开红包…")
+            show()
+        }
+        lifecycleScope.launch {
+            val detail = try {
+                withContext(Dispatchers.IO) { RedPacketRepo.detail(packetId) }
+            } catch (e: Exception) {
+                pd.dismiss()
+                toast("打不开这个红包：${redPacketErrorText(e)}")
+                return@launch
+            }
+            pd.dismiss()
+            if (isFinishing || isDestroyed) return@launch
+            showRedPacketDetail(packetId, detail)
+        }
+    }
+
+    private fun showRedPacketDetail(packetId: String, detail: JSONObject) {
+        val title = detail.optString("title").ifBlank { "恭喜发财，大吉大利" }
+        val creator = detail.optString("creator_name").ifBlank { "对方" }
+        val remaining = detail.optInt("remaining_count", 0)
+        val total = detail.optInt("total_count", 0)
+        val totalAmount = detail.optInt("total_amount", 0)
+        val mine = detail.optInt("my_claim_amount", 0)
+        val canClaim = detail.optBoolean("can_claim", false)
+        val text = buildString {
+            append(creator).append(" 发出的旧聊红包\n\n")
+            append(title).append('\n')
+            append("剩 ").append(remaining).append(" / ").append(total)
+                .append(" 个（共 ").append(totalAmount).append(" 旧币）")
+            if (mine > 0) {
+                append("\n我已领：").append(mine).append(" 旧币")
+            } else if (remaining <= 0) {
+                append("\n\n已经被领完了。")
+            } else if (!canClaim) {
+                append("\n\n这个红包我领不了。")
+            }
+        }
+        val builder = AlertDialog.Builder(this).setTitle("红包").setMessage(text)
+        if (mine <= 0 && remaining > 0 && canClaim) {
+            builder.setPositiveButton("拆开") { _, _ -> claimRedPacket(packetId) }
+            builder.setNegativeButton("关闭", null)
+        } else {
+            builder.setPositiveButton("知道了", null)
+        }
+        builder.show()
+    }
+
+    private fun claimRedPacket(packetId: String) {
+        val pd = ProgressDialogCompat(this).apply {
+            setMessage("拆红包中…")
+            show()
+        }
+        lifecycleScope.launch {
+            try {
+                val (amount, balance) = withContext(Dispatchers.IO) { RedPacketRepo.claim(packetId) }
+                pd.dismiss()
+                if (isFinishing || isDestroyed) return@launch
+                AlertDialog.Builder(this@ChatActivity)
+                    .setTitle("红包")
+                    .setMessage("领到 $amount 旧币" + if (balance >= 0) "，余额 $balance" else "")
+                    .setPositiveButton("知道了", null)
+                    .show()
+            } catch (e: Exception) {
+                pd.dismiss()
+                AlertDialog.Builder(this@ChatActivity)
+                    .setTitle("领取失败")
+                    .setMessage(redPacketErrorText(e))
+                    .setPositiveButton("知道了", null)
+                    .show()
+            }
+        }
+    }
+
+    /** body 里没有 packet_id 的红包消息只能展示，不能拆。 */
+    private fun showRedPacketReadonly(message: JSONObject) {
+        val packet = redPacketInfoOf(message)
         AlertDialog.Builder(this)
-            .setTitle("红包（只读）")
-            .setMessage(text)
+            .setTitle("红包")
+            .setMessage(
+                buildString {
+                    append(packet.detailText().ifBlank { "这条红包消息没有可展示的内容" })
+                    append("\n\n这条消息缺少红包编号，无法拆开。")
+                }
+            )
             .setPositiveButton("知道了", null)
             .show()
+    }
+
+    private fun redPacketErrorText(e: Exception): String {
+        val api = e as? ApiException ?: return e.message ?: "网络错误"
+        return when {
+            api.code.startsWith("FLOOD_WAIT") -> "操作太频繁，请稍后再试"
+            api.code == "UNAUTHORIZED" -> "登录已失效，请返回重新登录"
+            api.code.startsWith("HTTP_") -> "主服拒绝了请求（${api.message.take(120)}）"
+            else -> api.message.ifBlank { "红包操作失败" }
+        }
     }
 
     private fun openCard(message: JSONObject) {
@@ -830,6 +1007,110 @@ class ChatActivity : AppCompatActivity() {
         qrDialog = null
         qrKey?.let { QrBridge.unregister(it) }
         qrKey = null
+    }
+
+    // ---------------- 聊天背景 ----------------
+
+    private fun showChatBackgroundMenu() {
+        val hasBg = ChatBackground.current() != null
+        val items = mutableListOf("从电视相册选择", "手机扫码上传")
+        if (hasBg) items.add("恢复默认背景")
+        showActions("聊天背景", items) { which ->
+            when (items[which]) {
+                "从电视相册选择" -> bgGalleryLauncher.launch(Intent(this, GalleryActivity::class.java))
+                "手机扫码上传" -> showQrBackground()
+                "恢复默认背景" -> {
+                    ChatBackground.clear()
+                    applyChatBackground()
+                    toast("已恢复默认背景")
+                }
+            }
+        }
+    }
+
+    private fun applyChatBackground() {
+        val file = ChatBackground.current()
+        if (file == null) {
+            b.ivChatBg.visibility = View.GONE
+            b.ivChatBg.setImageDrawable(null)
+            b.vChatBgScrim.visibility = View.GONE
+            return
+        }
+        b.ivChatBg.visibility = View.VISIBLE
+        b.vChatBgScrim.visibility = View.VISIBLE
+        b.ivChatBg.load(file) { crossfade(false) }
+    }
+
+    /** 相册选图与手机上传共用：压缩落盘后立即生效。 */
+    private fun setChatBackgroundFrom(source: File) {
+        if (!source.isFile) {
+            toast("读取图片失败，请重新选择")
+            return
+        }
+        val pd = ProgressDialogCompat(this).apply {
+            setMessage("正在设置聊天背景…")
+            show()
+        }
+        lifecycleScope.launch {
+            val saved = withContext(Dispatchers.IO) { ChatBackground.save(source) }
+            pd.dismiss()
+            // 相册 / 扫码上传的临时文件用完即删，避免占用缓存。
+            if (source.absolutePath.startsWith(cacheDir.absolutePath)) source.delete()
+            if (isFinishing || isDestroyed) return@launch
+            if (saved == null) {
+                toast("这张图片无法使用，换一张试试")
+                return@launch
+            }
+            applyChatBackground()
+            toast("聊天背景已更新")
+        }
+    }
+
+    /** 电视上出二维码，手机同 Wi-Fi 扫码选图上传，上传后自动设为聊天背景 */
+    private fun showQrBackground() {
+        if (bgQrDialog != null) return
+        val session = QrBridge.register(
+            QrBridge.Target.ChatBackground { file ->
+                closeBgQrDialog()
+                setChatBackgroundFrom(file)
+            }
+        )
+        if (session == null) {
+            toast(QrBridge.lastError ?: "扫码服务启动失败，请检查电视网络")
+            return
+        }
+        bgQrKey = session.key
+        lifecycleScope.launch {
+            val view = DialogQrBinding.inflate(layoutInflater)
+            view.tvQrTip.text = "手机与电视连同一 Wi-Fi\n扫码后选择手机里的图片，上传后自动设为聊天背景"
+            view.tvQrUrl.text = session.url
+            val bitmap = try {
+                withContext(Dispatchers.Default) { QrUtils.makeQr(session.url, dp(360)) }
+            } catch (e: Exception) {
+                closeBgQrDialog()
+                toast("二维码生成失败：${e.message ?: "未知错误"}")
+                return@launch
+            }
+            if (isFinishing || isDestroyed) return@launch
+            view.ivQr.setImageBitmap(bitmap)
+            bgQrDialog = AlertDialog.Builder(this@ChatActivity)
+                .setTitle("手机上传聊天背景")
+                .setView(view.root)
+                .setPositiveButton("关闭", null)
+                .setOnDismissListener {
+                    bgQrDialog = null
+                    bgQrKey?.let { QrBridge.unregister(it) }
+                    bgQrKey = null
+                }
+                .show()
+        }
+    }
+
+    private fun closeBgQrDialog() {
+        bgQrDialog?.dismiss()
+        bgQrDialog = null
+        bgQrKey?.let { QrBridge.unregister(it) }
+        bgQrKey = null
     }
 
     // ---------------- 表情 ----------------
