@@ -46,8 +46,8 @@ class MemberAdapter(private val onClick: (MemberRow) -> Unit) : RecyclerView.Ada
             b.tvName.text = row.name
             b.tvSub.text = row.sub
             val roleText = when (row.role) {
-                3 -> "群主"
-                2 -> "管理员"
+                2 -> "群主"
+                1 -> "管理员"
                 else -> ""
             }
             if (roleText.isBlank()) {

@@ -510,12 +510,14 @@ object Api {
     }
 
     fun momentsCreate(body: String, mediaIds: List<Long>, location: String, visibility: Int): JSONObject {
+        val mediaUrls = JSONArray()
+        mediaIds.forEach { mediaUrls.put("ocmedia://pub/$it/orig") }
         return call(
             "moments.create",
             JSONObject()
                 .put("body", body)
                 .put("media_ids", JSONArray(mediaIds))
-                .put("media_urls", JSONArray())
+                .put("media_urls", mediaUrls)
                 .put("location", location)
                 .put("visibility", visibility)
         )

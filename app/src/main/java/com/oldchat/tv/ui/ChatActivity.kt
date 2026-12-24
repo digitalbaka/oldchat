@@ -815,86 +815,14 @@ class ChatActivity : AppCompatActivity() {
         }
     }
 
-    /** 点红包气泡：先查详情，再按 can_claim / 剩余数量决定是否能拆。 */
+    /** 点红包气泡进入独立详情页，领取后自动刷新领取记录。 */
     private fun showRedPacket(message: JSONObject) {
         val packetId = redPacketIdOf(message)
         if (packetId.isBlank()) {
             showRedPacketReadonly(message)
             return
         }
-        val pd = ProgressDialogCompat(this).apply {
-            setMessage("正在打开红包…")
-            show()
-        }
-        lifecycleScope.launch {
-            val detail = try {
-                withContext(Dispatchers.IO) { RedPacketRepo.detail(packetId) }
-            } catch (e: Exception) {
-                pd.dismiss()
-                toast("打不开这个红包：${redPacketErrorText(e)}")
-                return@launch
-            }
-            pd.dismiss()
-            if (isFinishing || isDestroyed) return@launch
-            showRedPacketDetail(packetId, detail)
-        }
-    }
-
-    private fun showRedPacketDetail(packetId: String, detail: JSONObject) {
-        val title = detail.optString("title").ifBlank { "恭喜发财，大吉大利" }
-        val creator = detail.optString("creator_name").ifBlank { "对方" }
-        val remaining = detail.optInt("remaining_count", 0)
-        val total = detail.optInt("total_count", 0)
-        val totalAmount = detail.optInt("total_amount", 0)
-        val mine = detail.optInt("my_claim_amount", 0)
-        val canClaim = detail.optBoolean("can_claim", false)
-        val text = buildString {
-            append(creator).append(" 发出的旧聊红包\n\n")
-            append(title).append('\n')
-            append("剩 ").append(remaining).append(" / ").append(total)
-                .append(" 个（共 ").append(totalAmount).append(" 旧币）")
-            if (mine > 0) {
-                append("\n我已领：").append(mine).append(" 旧币")
-            } else if (remaining <= 0) {
-                append("\n\n已经被领完了。")
-            } else if (!canClaim) {
-                append("\n\n这个红包我领不了。")
-            }
-        }
-        val builder = AlertDialog.Builder(this).setTitle("红包").setMessage(text)
-        if (mine <= 0 && remaining > 0 && canClaim) {
-            builder.setPositiveButton("拆开") { _, _ -> claimRedPacket(packetId) }
-            builder.setNegativeButton("关闭", null)
-        } else {
-            builder.setPositiveButton("知道了", null)
-        }
-        builder.show()
-    }
-
-    private fun claimRedPacket(packetId: String) {
-        val pd = ProgressDialogCompat(this).apply {
-            setMessage("拆红包中…")
-            show()
-        }
-        lifecycleScope.launch {
-            try {
-                val (amount, balance) = withContext(Dispatchers.IO) { RedPacketRepo.claim(packetId) }
-                pd.dismiss()
-                if (isFinishing || isDestroyed) return@launch
-                AlertDialog.Builder(this@ChatActivity)
-                    .setTitle("红包")
-                    .setMessage("领到 $amount 旧币" + if (balance >= 0) "，余额 $balance" else "")
-                    .setPositiveButton("知道了", null)
-                    .show()
-            } catch (e: Exception) {
-                pd.dismiss()
-                AlertDialog.Builder(this@ChatActivity)
-                    .setTitle("领取失败")
-                    .setMessage(redPacketErrorText(e))
-                    .setPositiveButton("知道了", null)
-                    .show()
-            }
-        }
+        RedPacketActivity.start(this, packetId)
     }
 
     /** body 里没有 packet_id 的红包消息只能展示，不能拆。 */

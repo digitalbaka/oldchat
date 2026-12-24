@@ -134,8 +134,8 @@ class GroupInfoActivity : AppCompatActivity() {
             if (count > 0) append(" · ").append(count).append("人")
             if (online > 0) append(" · ").append(online).append("在线")
             when (myRole) {
-                3 -> append(" · 我是群主")
-                2 -> append(" · 我是管理员")
+                2 -> append(" · 我是群主")
+                1 -> append(" · 我是管理员")
             }
         }
         val announcement = chat.optString("announcement")
@@ -249,7 +249,7 @@ class GroupInfoActivity : AppCompatActivity() {
         val count = chat.optInt("member_count", dialog?.optInt("member_count", 0) ?: 0)
         val card = JSONObject()
             .put("kind", "group")
-            .put("chat_id", chatId)
+            .put("group_id", chatId)
             .put("title", title)
             .put("member_count", count)
             .put("avatar_media_id", chat.optLong("avatar_media_id", dialog?.optLong("avatar_media_id", 0) ?: 0))

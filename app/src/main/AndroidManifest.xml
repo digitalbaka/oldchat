@@ -102,6 +102,10 @@
             android:name=".ui.UserMomentsActivity"
             android:exported="false" />
 
+        <activity
+            android:name=".ui.RedPacketActivity"
+            android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
